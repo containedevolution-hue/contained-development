@@ -1,0 +1,1068 @@
+package org.containeddevelopment.cd;
+
+import android.app.*;
+import android.content.*;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
+import android.graphics.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
+import android.view.*;
+import android.webkit.*;
+import android.widget.*;
+import com.mobileslicer.nativebridge.NativeEngineBridge;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.zip.*;
+import org.json.*;
+
+public final class PlateActivity extends Activity {
+  final ExecutorService worker = Executors.newSingleThreadExecutor(),
+      network = Executors.newSingleThreadExecutor();
+  final Handler handler = new Handler(Looper.getMainLooper());
+  final Map<String, Item> items = new LinkedHashMap<>();
+  final List<Item> folder = new ArrayList<>();
+  final Set<String> thumbnailAttempts = new HashSet<>();
+  HorizontalScrollView gallery;
+  boolean thumbnailBusy, layerReady;
+  final int ink = 0xff262922, paper = 0xfff4f1ea, orange = 0xfff18b43;
+  SharedPreferences prefs;
+  LinearLayout root, strip;
+  WebView view;
+  TextView title, detail, note;
+  Button action, printerButton;
+  SeekBar layer;
+  Item current;
+  Mesh mesh;
+  File work, gcode;
+  String meshId = "", estimate = "", networkState = "Pair printer";
+  boolean working, prepared, ready, polling, sending;
+  int revision;
+
+  static class Item {
+    final Uri uri;
+    final String name;
+    final long modified;
+
+    Item(Uri u, String n, long m) {
+      uri = u;
+      name = n;
+      modified = m;
+    }
+  }
+
+  int dp(float n) {
+    return Math.round(getResources().getDisplayMetrics().density * n);
+  }
+
+  TextView text(String value, int size) {
+    TextView t = new TextView(this);
+    t.setText(value);
+    t.setTextSize(size);
+    t.setTextColor(ink);
+    return t;
+  }
+
+  Button button(String value, Runnable fn) {
+    Button b = new Button(this);
+    b.setAllCaps(false);
+    b.setText(value);
+    b.setTextColor(ink);
+    b.setOnClickListener(v -> fn.run());
+    return b;
+  }
+
+  String saved(String k) {
+    return prefs.getString(k, "");
+  }
+
+  void put(String k, String v) {
+    prefs.edit().putString(k, v).apply();
+  }
+
+  void message(String value) {
+    note.setText(value);
+  }
+
+  void ui(Runnable r) {
+    runOnUiThread(
+        () -> {
+          if (!isDestroyed() && !isFinishing()) r.run();
+        });
+  }
+
+  String error(Throwable e) {
+    return e.getMessage() == null ? "The operation could not be completed." : e.getMessage();
+  }
+
+  static String id() {
+    return UUID.randomUUID().toString();
+  }
+
+  static boolean supported(String name) {
+    return name.toLowerCase(Locale.ROOT).matches(".*\\.(stl|3mf|zip)$");
+  }
+
+  @Override
+  public void onCreate(Bundle state) {
+    super.onCreate(state);
+    prefs = getSharedPreferences("cd", MODE_PRIVATE);
+    work = new File(getCacheDir(), "plate-" + id());
+    work.mkdirs();
+    File[] abandoned =
+        getCacheDir()
+            .listFiles(
+                f ->
+                    f.isDirectory()
+                        && f.getName().startsWith("plate-")
+                        && System.currentTimeMillis() - f.lastModified() > 86400000L);
+    if (abandoned != null)
+      worker.execute(
+          () -> {
+            for (File f : abandoned) eraseWork(f);
+          });
+    root = new LinearLayout(this);
+    root.setOrientation(1);
+    root.setBackgroundColor(paper);
+    root.setOnApplyWindowInsetsListener(
+        (v, in) -> {
+          v.setPadding(
+              dp(12),
+              in.getSystemWindowInsetTop() + dp(4),
+              dp(12),
+              in.getSystemWindowInsetBottom() + dp(4));
+          return in;
+        });
+    setContentView(root);
+    LinearLayout header = new LinearLayout(this);
+    header.setGravity(Gravity.CENTER_VERTICAL);
+    root.addView(header);
+    TextView brand = text("CD", 28);
+    brand.setTypeface(Typeface.DEFAULT, 1);
+    brand.setOnClickListener(
+        v ->
+            new AlertDialog.Builder(this)
+                .setTitle("Contained Development")
+                .setMessage("CD 0.1.0 · Open-source Android printing")
+                .setPositiveButton("Close", null)
+                .show());
+    header.addView(brand);
+    printerButton = button("Adventurer 5M Pro · " + networkState, () -> pairDialog(null, null));
+    header.addView(printerButton, new LinearLayout.LayoutParams(0, -2, 1));
+    view = new WebView(this);
+    view.getSettings().setJavaScriptEnabled(true);
+    view.getSettings().setAllowFileAccess(false);
+    view.getSettings().setAllowContentAccess(false);
+    view.addJavascriptInterface(new Display(), "CD");
+    view.setWebViewClient(
+        new WebViewClient() {
+          @Override
+          public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+            return true;
+          }
+
+          @Override
+          public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+            Uri u = r.getUrl();
+            String path = u.getPath();
+            try {
+              if ("https".equals(u.getScheme())
+                  && "plate.invalid".equals(u.getHost())
+                  && path != null) {
+                if (path.matches("/(mesh|layers)/[a-f0-9-]{36}")) {
+                  String[] parts = path.split("/");
+                  return new WebResourceResponse(
+                      "application/octet-stream",
+                      null,
+                      new FileInputStream(
+                          new File(
+                              work, parts[2] + (parts[1].equals("mesh") ? ".stl" : ".layers"))));
+                }
+                if (path.equals("/plate.html") || path.equals("/viewer.js"))
+                  return new WebResourceResponse(
+                      path.endsWith("js") ? "application/javascript" : "text/html",
+                      "UTF-8",
+                      getAssets().open(path.substring(1)));
+              }
+            } catch (IOException ignored) {
+            }
+            return new WebResourceResponse(
+                "text/plain",
+                "UTF-8",
+                404,
+                "Missing",
+                Collections.emptyMap(),
+                new ByteArrayInputStream(new byte[0]));
+          }
+        });
+    root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
+    view.loadUrl("https://plate.invalid/plate.html");
+    layer = new SeekBar(this);
+    root.addView(layer);
+    layer.setVisibility(View.GONE);
+    layer.setOnSeekBarChangeListener(
+        new SeekBar.OnSeekBarChangeListener() {
+          public void onStartTrackingTouch(SeekBar b) {}
+
+          public void onStopTrackingTouch(SeekBar b) {}
+
+          public void onProgressChanged(SeekBar b, int progress, boolean user) {
+            if (user) js("layer(" + progress + ")");
+          }
+        });
+    title = text("Your build plate", 21);
+    title.setSingleLine(true);
+    title.setTypeface(Typeface.DEFAULT, 1);
+    root.addView(title);
+    detail = text("220 × 220 × 220 mm", 15);
+    root.addView(detail);
+    gallery = new HorizontalScrollView(this);
+    strip = new LinearLayout(this);
+    gallery.addView(strip);
+    root.addView(gallery);
+    gallery.setOnScrollChangeListener((v, x, y, oldX, oldY) -> nextThumbnail());
+    LinearLayout files = new LinearLayout(this);
+    root.addView(files);
+    files.addView(button("Open file", () -> pick(false)));
+    files.addView(button("Model folder", () -> pick(true)));
+    files.addView(button("Setup", this::setup));
+    note = text("", 15);
+    root.addView(note);
+    action = button("Prepare print", this::primary);
+    action.setBackgroundTintList(ColorStateList.valueOf(orange));
+    root.addView(action);
+    refresh();
+    Item intentItem = incoming(getIntent());
+    reload(intentItem);
+  }
+
+  private static void eraseWork(File f) {
+    File[] children = f.listFiles();
+    if (children != null) for (File child : children) eraseWork(child);
+    f.delete();
+  }
+
+  void js(String code) {
+    if (ready) view.evaluateJavascript(code, null);
+  }
+
+  public final class Display {
+    @JavascriptInterface
+    public void ready() {
+      ui(
+          () -> {
+            ready = true;
+            if (!meshId.isEmpty()) js("showModel(" + JSONObject.quote(meshId) + ")");
+          });
+    }
+
+    @JavascriptInterface
+    public void viewerError(String s) {
+      ui(() -> message(s));
+    }
+
+    @JavascriptInterface
+    public void layerCount(String token, int n) {
+      ui(
+          () -> {
+            if (prepared && token.equals(meshId)) {
+              layerReady = true;
+              refresh();
+              layer.setMax(Math.max(n - 1, 0));
+              layer.setProgress(Math.max(n - 1, 0));
+              layer.setVisibility(View.VISIBLE);
+            }
+          });
+    }
+
+    @JavascriptInterface
+    public void thumbnail(String token, String png) {
+      ui(
+          () -> {
+            if (current == null || !meshId.equals(token) || png.length() > 200000) return;
+            try {
+              Files.write(thumb(current).toPath(), android.util.Base64.decode(png, 0));
+              drawItems();
+            } catch (Exception ignored) {
+            }
+          });
+    }
+  }
+
+  File thumb(Item item) {
+    return new File(
+        getCacheDir(),
+        "cd-preview-"
+            + UUID.nameUUIDFromBytes(
+                (item.uri.toString() + item.modified).getBytes(StandardCharsets.UTF_8))
+            + ".png");
+  }
+
+  void refresh() {
+    boolean pending = !saved("pending").isEmpty();
+    action.setText(
+        sending
+            ? "Sending…"
+            : pending
+                ? "Check print status"
+                : working ? "Preparing…" : prepared ? "Print" : "Prepare print");
+    action.setEnabled(
+        !working
+            && !sending
+            && (pending || mesh != null && mesh.fits() && (!prepared || layerReady)));
+    printerButton.setText("Adventurer 5M Pro · " + networkState);
+  }
+
+  void pick(boolean tree) {
+    if (working || sending) return;
+    Intent i = new Intent(tree ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
+    if (!tree) i.addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+    i.addFlags(
+        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+    startActivityForResult(i, tree ? 2 : 1);
+  }
+
+  void grant(Uri uri) {
+    try {
+      getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    } catch (SecurityException ignored) {
+    }
+  }
+
+  @Override
+  public void onActivityResult(int request, int result, Intent data) {
+    super.onActivityResult(request, result, data);
+    if (result != RESULT_OK || data == null || data.getData() == null) return;
+    Uri uri = data.getData();
+    grant(uri);
+    if (request == 2) {
+      put("folder", uri.toString());
+      reload(null);
+    } else if (request == 1) reload(item(uri));
+  }
+
+  @Override
+  public void onNewIntent(Intent i) {
+    super.onNewIntent(i);
+    setIntent(i);
+    Item item = incoming(i);
+    if (item != null && !sending) reload(item);
+  }
+
+  Item incoming(Intent i) {
+    Uri uri =
+        Intent.ACTION_SEND.equals(i.getAction())
+            ? i.getParcelableExtra(Intent.EXTRA_STREAM)
+            : Intent.ACTION_VIEW.equals(i.getAction()) ? i.getData() : null;
+    if (uri == null || !"content".equals(uri.getScheme())) return null;
+    grant(uri);
+    return item(uri);
+  }
+
+  Item item(Uri uri) {
+    String name = uri.getLastPathSegment();
+    try (Cursor c =
+        getContentResolver()
+            .query(uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+      if (c != null && c.moveToFirst()) name = c.getString(0);
+    } catch (Exception ignored) {
+    }
+    return new Item(uri, name == null ? "Model" : name, 0);
+  }
+
+  List<Item> folderItems() throws Exception {
+    List<Item> rows = new ArrayList<>();
+    String location = saved("folder");
+    if (location.isEmpty()) return rows;
+    Uri tree = Uri.parse(location),
+        children =
+            DocumentsContract.buildChildDocumentsUriUsingTree(
+                tree, DocumentsContract.getTreeDocumentId(tree));
+    try (Cursor c =
+        getContentResolver()
+            .query(
+                children,
+                new String[] {"document_id", "_display_name", "last_modified"},
+                null,
+                null,
+                null)) {
+      if (c != null)
+        while (c.moveToNext())
+          if (c.getString(1) != null && supported(c.getString(1)))
+            rows.add(
+                new Item(
+                    DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)),
+                    c.getString(1),
+                    c.getLong(2)));
+    }
+    rows.sort((a, b) -> Long.compare(b.modified, a.modified));
+    return rows;
+  }
+
+  void reload(Item chosen) {
+    int task = ++revision;
+    worker.execute(
+        () -> {
+          List<Item> rows = new ArrayList<>();
+          String warning = "";
+          try {
+            rows = folderItems();
+          } catch (Exception e) {
+            warning = "Choose your model folder again.";
+          }
+          List<Item> result = rows;
+          String problem = warning;
+          ui(
+              () -> {
+                if (task != revision) return;
+                folder.clear();
+                folder.addAll(result);
+                items.clear();
+                for (Item row : folder) items.put(row.uri.toString(), row);
+                try {
+                  JSONArray rec = new JSONArray(prefs.getString("recent", "[]"));
+                  for (int i = 0; i < rec.length(); i++) {
+                    JSONObject r = rec.getJSONObject(i);
+                    items.putIfAbsent(
+                        r.getString("uri"),
+                        new Item(Uri.parse(r.getString("uri")), r.getString("name"), 0));
+                  }
+                } catch (JSONException ignored) {
+                }
+                if (chosen != null) items.put(chosen.uri.toString(), chosen);
+                drawItems();
+                Item selected =
+                    chosen != null
+                        ? chosen
+                        : items.isEmpty() ? null : items.values().iterator().next();
+                if (selected != null) open(selected);
+                else
+                  message(
+                      problem.isEmpty()
+                          ? "Open a model or choose a folder of downloads."
+                          : problem);
+              });
+        });
+  }
+
+  void remember(Item row) {
+    try {
+      JSONArray old = new JSONArray(prefs.getString("recent", "[]")),
+          next =
+              new JSONArray()
+                  .put(new JSONObject().put("name", row.name).put("uri", row.uri.toString()));
+      for (int i = 0; i < old.length() && next.length() < 20; i++)
+        if (!old.getJSONObject(i).getString("uri").equals(row.uri.toString())) next.put(old.get(i));
+      put("recent", next.toString());
+    } catch (JSONException ignored) {
+    }
+  }
+
+  void drawItems() {
+    strip.removeAllViews();
+    for (Item row : items.values()) {
+      LinearLayout card = new LinearLayout(this);
+      card.setOrientation(1);
+      card.setPadding(dp(3), dp(4), dp(3), 0);
+      card.setGravity(Gravity.CENTER);
+      Bitmap bitmap = BitmapFactory.decodeFile(thumb(row).getPath());
+      if (bitmap != null) {
+        ImageView image = new ImageView(this);
+        image.setImageBitmap(bitmap);
+        card.addView(image, new LinearLayout.LayoutParams(dp(72), dp(44)));
+      }
+      TextView label = text(row.name, 13);
+      label.setSingleLine(true);
+      label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+      card.addView(label, new LinearLayout.LayoutParams(dp(86), -2));
+      card.setOnClickListener(
+          v -> {
+            if (!working && !sending) open(row);
+          });
+      strip.addView(card);
+    }
+    gallery.post(this::nextThumbnail);
+  }
+
+  void nextThumbnail() {
+    if (thumbnailBusy || working || sending || isDestroyed()) return;
+    int left = gallery.getScrollX(), right = left + gallery.getWidth(), i = 0;
+    for (Item row : items.values()) {
+      View card = strip.getChildAt(i++);
+      if (card == null || card.getRight() <= left || card.getLeft() >= right) continue;
+      if (row == current
+          || row.name.toLowerCase(Locale.ROOT).endsWith(".zip")
+          || thumb(row).isFile()
+          || !thumbnailAttempts.add(thumb(row).getName())) continue;
+      thumbnailBusy = true;
+      worker.execute(
+          () -> {
+            File
+                input =
+                    new File(
+                        work,
+                        id()
+                            + (row.name.toLowerCase(Locale.ROOT).endsWith(".3mf")
+                                ? ".3mf"
+                                : ".stl")),
+                out = new File(work, id() + ".stl");
+            try {
+              copy(getContentResolver().openInputStream(row.uri), input, 256L << 20);
+              long h = engine();
+              try {
+                require(
+                    h,
+                    NativeEngineBridge.nativeExtractModelMeshToStl(
+                        h, input.getPath(), out.getPath()));
+              } finally {
+                NativeEngineBridge.nativeDestroyEngine(h);
+              }
+              Thumbnails.render(out, thumb(row));
+            } catch (Exception ignored) {
+            } finally {
+              input.delete();
+              out.delete();
+              ui(
+                  () -> {
+                    thumbnailBusy = false;
+                    drawItems();
+                  });
+            }
+          });
+      return;
+    }
+  }
+
+  static void copy(InputStream input, File target, long limit) throws IOException {
+    if (input == null) throw new IOException("The file could not be opened.");
+    try (InputStream in = input;
+        OutputStream out = new BufferedOutputStream(new FileOutputStream(target))) {
+      byte[] buf = new byte[65536];
+      long total = 0;
+      for (int n; (n = in.read(buf)) != -1; ) {
+        total += n;
+        if (total > limit) throw new IOException("This model is too large for CD.");
+        out.write(buf, 0, n);
+      }
+    }
+  }
+
+  void open(Item row) {
+    if (!supported(row.name)) {
+      message("Choose an STL, 3MF, or ZIP model.");
+      return;
+    }
+    int task = ++revision;
+    current = row;
+    working = true;
+    prepared = false;
+    layerReady = false;
+    mesh = null;
+    meshId = "";
+    gcode = null;
+    title.setText(row.name);
+    detail.setText("");
+    layer.setVisibility(View.GONE);
+    message("Opening model…");
+    js("showModel('')");
+    refresh();
+    worker.execute(
+        () -> {
+          try {
+            String ext = row.name.substring(row.name.lastIndexOf('.')).toLowerCase(Locale.ROOT);
+            File input = new File(work, id() + ext);
+            File retained =
+                new File(
+                    getFilesDir(),
+                    "shared-"
+                        + UUID.nameUUIDFromBytes(
+                            row.uri.toString().getBytes(StandardCharsets.UTF_8))
+                        + ext);
+            try {
+              copy(getContentResolver().openInputStream(row.uri), input, 256L << 20);
+              if (row.modified == 0
+                  && getContentResolver().getPersistedUriPermissions().stream()
+                      .noneMatch(g -> g.getUri().equals(row.uri))) {
+                File tmp = new File(getFilesDir(), retained.getName() + ".tmp");
+                Files.copy(
+                    input.toPath(),
+                    tmp.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                Files.move(
+                    tmp.toPath(),
+                    retained.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+              }
+            } catch (SecurityException | FileNotFoundException unavailable) {
+              if (!retained.isFile()) throw new IOException("Reopen this model from Downloads.");
+              Files.copy(
+                  retained.toPath(),
+                  input.toPath(),
+                  java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            if (ext.equals(".zip")) {
+              List<String> choices = new ArrayList<>();
+              try (ZipFile zip = new ZipFile(input)) {
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                  ZipEntry entry = entries.nextElement();
+                  String n = entry.getName().toLowerCase(Locale.ROOT);
+                  if (!entry.isDirectory()
+                      && (n.endsWith(".stl") || n.endsWith(".3mf"))
+                      && !n.startsWith("__macosx/")) choices.add(entry.getName());
+                }
+              }
+              if (choices.isEmpty()) throw new IOException("No STL or 3MF model in this ZIP.");
+              if (choices.size() > 1) {
+                ui(
+                    () -> {
+                      if (task != revision) return;
+                      new AlertDialog.Builder(this)
+                          .setTitle("Choose a part")
+                          .setItems(
+                              choices.toArray(new String[0]),
+                              (d, index) ->
+                                  worker.execute(() -> part(row, input, choices.get(index), task)))
+                          .setOnCancelListener(d -> fail(task, "Choose a file to preview."))
+                          .show();
+                    });
+                return;
+              }
+              part(row, input, choices.get(0), task);
+            } else convert(row, input, row.name, task);
+          } catch (Exception e) {
+            fail(task, error(e));
+          }
+        });
+  }
+
+  void part(Item row, File archive, String name, int task) {
+    try (ZipFile zip = new ZipFile(archive)) {
+      File f =
+          new File(work, id() + (name.toLowerCase(Locale.ROOT).endsWith(".stl") ? ".stl" : ".3mf"));
+      copy(zip.getInputStream(zip.getEntry(name)), f, 256L << 20);
+      convert(row, f, name, task);
+    } catch (Exception e) {
+      fail(task, error(e));
+    }
+  }
+
+  long engine() throws Exception {
+    File resources = new File(work, "resources"), info = new File(resources, "info");
+    info.mkdirs();
+    new File(resources, "profiles").mkdirs();
+    for (String name : getAssets().list("info")) {
+      File f = new File(info, name);
+      if (!f.exists()) copy(getAssets().open("info/" + name), f, 16L << 20);
+    }
+    NativeEngineBridge.nativeConfigureRuntimePaths(resources.getPath(), work.getPath());
+    long h = NativeEngineBridge.nativeCreateEngine();
+    if (h == 0) throw new IOException("Could not start the slicing engine.");
+    return h;
+  }
+
+  void require(long h, boolean ok) throws IOException {
+    if (!ok) throw new IOException(NativeEngineBridge.nativeGetLastError(h));
+  }
+
+  void convert(Item row, File input, String name, int task) throws Exception {
+    String token = id();
+    File output = new File(work, token + ".stl");
+    long h = engine();
+    try {
+      require(
+          h, NativeEngineBridge.nativeExtractModelMeshToStl(h, input.getPath(), output.getPath()));
+    } finally {
+      NativeEngineBridge.nativeDestroyEngine(h);
+      input.delete();
+    }
+    Mesh geometry = new Mesh(output);
+    ui(
+        () -> {
+          if (task != revision) return;
+          mesh = geometry;
+          meshId = token;
+          working = false;
+          title.setText(name);
+          detail.setText(mesh.label());
+          message(
+              geometry.fits()
+                  ? settings()
+                  : "Model exceeds the 220 mm build volume or has zero thickness.");
+          remember(row);
+          js("showModel(" + JSONObject.quote(token) + ")");
+          refresh();
+        });
+  }
+
+  void fail(int task, String s) {
+    ui(
+        () -> {
+          if (task != revision) return;
+          working = false;
+          message(s);
+          refresh();
+        });
+  }
+
+  void primary() {
+    if (!saved("pending").isEmpty()) {
+      inspect(true);
+      return;
+    }
+    if (!prepared) {
+      prepare();
+      return;
+    }
+    if (saved("host").isEmpty()) {
+      pairDialog(null, null);
+      return;
+    }
+    send();
+  }
+
+  void setup() {
+    setup(false);
+  }
+
+  void setup(boolean prepareAfter) {
+    if (working || sending) return;
+    LinearLayout box = form();
+    Spinner nozzle =
+        spinner(
+            box,
+            "Installed nozzle (mm)",
+            new String[] {"0.25", "0.4", "0.6", "0.8"},
+            prefs.getString("nozzle", "0.4"));
+    Spinner material =
+        spinner(
+            box,
+            "Loaded filament",
+            new String[] {"PLA", "PLA+", "PETG", "ASA"},
+            prefs.getString("material", "PLA"));
+    new AlertDialog.Builder(this)
+        .setTitle("Print setup")
+        .setView(box)
+        .setNegativeButton("Close", null)
+        .setPositiveButton(
+            "Use settings",
+            (d, w) -> {
+              put("nozzle", nozzle.getSelectedItem().toString());
+              put("material", material.getSelectedItem().toString());
+              prepared = false;
+              gcode = null;
+              layer.setVisibility(View.GONE);
+              js("showModel(" + JSONObject.quote(meshId) + ")");
+              message(settings());
+              refresh();
+              if (prepareAfter) prepare();
+            })
+        .show();
+  }
+
+  String settings() {
+    return prefs.getString("nozzle", "0.4") + " mm · " + prefs.getString("material", "PLA");
+  }
+
+  LinearLayout form() {
+    LinearLayout l = new LinearLayout(this);
+    l.setOrientation(1);
+    l.setPadding(dp(20), dp(8), dp(20), 0);
+    return l;
+  }
+
+  Spinner spinner(LinearLayout l, String prompt, String[] values, String selected) {
+    l.addView(text(prompt, 15));
+    Spinner s = new Spinner(this);
+    s.setAdapter(
+        new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, values));
+    s.setSelection(Arrays.asList(values).indexOf(selected));
+    l.addView(s);
+    return s;
+  }
+
+  void prepare() {
+    if (mesh == null || !mesh.fits()) return;
+    if (saved("nozzle").isEmpty()) {
+      setup(true);
+      return;
+    }
+    working = true;
+    String token = meshId;
+    int task = revision;
+    String profile = saved("nozzle") + "/" + saved("material");
+    message("Preparing layers on your phone…");
+    refresh();
+    worker.execute(
+        () -> {
+          try {
+            String config;
+            try (InputStream in = getAssets().open("profiles.json")) {
+              config =
+                  new JSONObject(new String(read(in), StandardCharsets.UTF_8))
+                      .getJSONObject(profile)
+                      .toString();
+            }
+            File result = new File(work, token + ".gcode");
+            long h = engine();
+            String timing;
+            try {
+              require(
+                  h,
+                  NativeEngineBridge.nativeLoadModel(h, new File(work, token + ".stl").getPath()));
+              require(h, NativeEngineBridge.nativeSetConfigJson(h, config));
+              require(h, NativeEngineBridge.nativeSlice(h));
+              timing = NativeEngineBridge.nativeGetGcodeSummary(h);
+              require(h, NativeEngineBridge.nativeWriteGcodeToFile(h, result.getPath()));
+            } finally {
+              NativeEngineBridge.nativeDestroyEngine(h);
+            }
+            String summary = Layers.extract(result, new File(work, token + ".layers"), timing);
+            ui(
+                () -> {
+                  if (task != revision) return;
+                  estimate = summary;
+                  working = false;
+                  prepared = true;
+                  gcode = result;
+                  message(settings() + " · " + summary);
+                  js("showLayers(" + JSONObject.quote(token) + ")");
+                  refresh();
+                });
+          } catch (Exception e) {
+            fail(task, error(e));
+          }
+        });
+  }
+
+  static byte[] read(InputStream in) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] b = new byte[8192];
+    for (int n; (n = in.read(b)) != -1; ) out.write(b, 0, n);
+    return out.toByteArray();
+  }
+
+  EditText field(LinearLayout l, String hint, String value) {
+    EditText input = new EditText(this);
+    input.setSingleLine();
+    input.setHint(hint);
+    input.setText(value);
+    l.addView(input);
+    return input;
+  }
+
+  void pairDialog(String foundHost, String foundSerial) {
+    if (sending) return;
+    LinearLayout box = form();
+    box.addView(text("Use LAN-only mode on the printer. Enter its access code.", 15));
+    EditText
+        host = field(box, "Printer Wi-Fi address", foundHost == null ? saved("host") : foundHost),
+        serial =
+            field(
+                box, "Printer serial number", foundSerial == null ? saved("serial") : foundSerial);
+    EditText code = field(box, "Access code", saved("code"));
+    code.setInputType(129);
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("Adventurer 5M Pro")
+            .setView(box)
+            .setNeutralButton("Find printer", null)
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Connect", null)
+            .create();
+    dialog.show();
+    dialog
+        .getButton(-3)
+        .setOnClickListener(
+            v -> {
+              dialog.getButton(-3).setEnabled(false);
+              network.execute(
+                  () -> {
+                    try {
+                      Map<String, String> choices = Printer.discover();
+                      ui(
+                          () -> {
+                            dialog.getButton(-3).setEnabled(true);
+                            if (choices.isEmpty()) {
+                              host.setError("Enter the printer address manually.");
+                              return;
+                            }
+                            String[] hosts = choices.keySet().toArray(new String[0]);
+                            new AlertDialog.Builder(this)
+                                .setTitle("Printers on Wi-Fi")
+                                .setItems(
+                                    hosts,
+                                    (d, index) -> {
+                                      host.setText(hosts[index]);
+                                      serial.setText(choices.get(hosts[index]));
+                                    })
+                                .show();
+                          });
+                    } catch (Exception e) {
+                      ui(
+                          () -> {
+                            dialog.getButton(-3).setEnabled(true);
+                            host.setError(error(e));
+                          });
+                    }
+                  });
+            });
+    dialog
+        .getButton(-1)
+        .setOnClickListener(
+            v -> {
+              String a = host.getText().toString(),
+                  b = serial.getText().toString(),
+                  c = code.getText().toString();
+              if (!saved("pending").isEmpty() && !b.equals(saved("serial"))) {
+                serial.setError("Resolve the pending job on the paired printer first.");
+                return;
+              }
+              dialog.getButton(-1).setEnabled(false);
+              network.execute(
+                  () -> {
+                    try {
+                      Printer p = new Printer(a, b, c);
+                      p.request("/checkCode", new JSONObject());
+                      p.status();
+                      ui(
+                          () -> {
+                            prefs
+                                .edit()
+                                .putString("host", p.host)
+                                .putString("serial", p.serial)
+                                .putString("code", p.code)
+                                .apply();
+                            dialog.dismiss();
+                            inspect(false);
+                          });
+                    } catch (Exception e) {
+                      ui(
+                          () -> {
+                            dialog.getButton(-1).setEnabled(true);
+                            code.setError(error(e));
+                          });
+                    }
+                  });
+            });
+  }
+
+  Printer printer() throws IOException {
+    return new Printer(saved("host"), saved("serial"), saved("code"));
+  }
+
+  void send() {
+    if (!prepared || gcode == null || sending || working) return;
+    final File file = gcode;
+    final String job = "CD-" + meshId + ".gcode";
+    sending = true;
+    refresh();
+    network.execute(
+        () -> {
+          try {
+            Printer p = printer();
+            if (!Printer.idle(p.status())) throw new IOException("The printer is occupied.");
+            if (!prefs.edit().putString("pending", job).commit())
+              throw new IOException("Could not record the pending transfer.");
+            p.send(file, job);
+            ui(() -> message("Job sent. Waiting for the printer to confirm."));
+          } catch (Exception e) {
+            ui(() -> message(error(e)));
+          } finally {
+            ui(
+                () -> {
+                  sending = false;
+                  refresh();
+                  inspect(false);
+                });
+          }
+        });
+  }
+
+  void inspect(boolean explicit) {
+    if (polling || sending || saved("host").isEmpty()) return;
+    polling = true;
+    network.execute(
+        () -> {
+          try {
+            JSONObject data = printer().status();
+            ui(
+                () -> {
+                  String state = data.optString("status", "connected"),
+                      job = saved("pending"),
+                      name = new File(data.optString("printFileName")).getName();
+                  networkState = state;
+                  if (!job.isEmpty()
+                      && job.equals(name)
+                      && ("printing".equalsIgnoreCase(state)
+                          || "completed".equalsIgnoreCase(state))) {
+                    put("pending", "");
+                    prepared = false;
+                    message("Printer confirmed: " + state + " · " + name);
+                  } else if (explicit && !job.isEmpty() && Printer.idle(data)) {
+                    new AlertDialog.Builder(this)
+                        .setTitle("Printer reports " + state)
+                        .setMessage(
+                            "Check the printer screen for "
+                                + job
+                                + ". Clear the pending transfer only after verifying its state.")
+                        .setNegativeButton("Keep waiting", null)
+                        .setPositiveButton(
+                            "Clear pending transfer",
+                            (d, w) -> {
+                              put("pending", "");
+                              message("Pending transfer cleared.");
+                              refresh();
+                            })
+                        .show();
+                  } else if (explicit || !job.isEmpty())
+                    message("Printer: " + state + (name.isEmpty() ? "" : " · " + name));
+                  refresh();
+                });
+          } catch (Exception e) {
+            ui(
+                () -> {
+                  networkState = "Offline";
+                  if (explicit) message(error(e));
+                  refresh();
+                });
+          } finally {
+            ui(() -> polling = false);
+          }
+        });
+  }
+
+  final Runnable poll =
+      new Runnable() {
+        public void run() {
+          inspect(false);
+          handler.postDelayed(this, 6000);
+        }
+      };
+
+  @Override
+  protected void onResume() {
+    super.onResume();
+    handler.post(poll);
+  }
+
+  @Override
+  protected void onPause() {
+    handler.removeCallbacks(poll);
+    super.onPause();
+  }
+
+  @Override
+  protected void onDestroy() {
+    worker.shutdown();
+    network.shutdown();
+    root.removeView(view);
+    view.destroy();
+    super.onDestroy();
+  }
+}

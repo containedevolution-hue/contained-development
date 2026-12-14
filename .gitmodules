@@ -1,0 +1,3 @@
+[submodule "upstream/MobileSlicer"]
+	path = upstream/MobileSlicer
+	url = https://github.com/MobileSlicerApp/MobileSlicer.git

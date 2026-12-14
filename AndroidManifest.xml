@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.containeddevelopment.cd" android:versionCode="1" android:versionName="0.1.0">
+ <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
+ <application android:label="CD" android:icon="@drawable/disc" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="true" android:allowBackup="false" android:extractNativeLibs="true">
+ <activity android:name=".PlateActivity" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden">
+ <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+ <intent-filter><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="content"/><data android:mimeType="model/*"/><data android:mimeType="application/sla"/><data android:mimeType="application/octet-stream"/><data android:mimeType="application/zip"/><data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></intent-filter>
+ <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="model/*"/><data android:mimeType="application/sla"/><data android:mimeType="application/octet-stream"/><data android:mimeType="application/zip"/><data android:mimeType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></intent-filter>
+ </activity></application></manifest>
