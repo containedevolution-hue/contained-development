@@ -26,7 +26,32 @@ const grid = new THREE.GridHelper(220,22,0xc3a98e,0x797e72);
 grid.rotation.x=Math.PI/2;
 grid.position.z=-.01;
 scene.add(grid);
-let model, paths, positions, ends=[], serial=0;
+let model, paths, outline, activeId='', ends=[], serial=0;
+let tap=null, selected=false;
+const hitTest=new THREE.Raycaster();
+function selectModel(on){
+ selected=on;
+ if(outline)outline.visible=on;
+ if(activeId)CD.selection(activeId,on);
+ draw();
+}
+renderer.domElement.addEventListener('pointerdown',event=>{
+ if(!event.isPrimary){tap=null;return;}
+ tap={id:event.pointerId,x:event.clientX,y:event.clientY};
+});
+renderer.domElement.addEventListener('pointermove',event=>{
+ if(tap&&Math.hypot(event.clientX-tap.x,event.clientY-tap.y)>7)tap=null;
+});
+renderer.domElement.addEventListener('pointercancel',()=>{tap=null;});
+renderer.domElement.addEventListener('pointerup',event=>{
+ if(!tap||tap.id!==event.pointerId||!model)return;
+ tap=null;
+ const rect=renderer.domElement.getBoundingClientRect();
+ const pointer=new THREE.Vector2((event.clientX-rect.left)/rect.width*2-1,1-(event.clientY-rect.top)/rect.height*2);
+ hitTest.setFromCamera(pointer,camera);
+ selectModel(hitTest.intersectObject(model,false).length>0);
+});
+window.selectCurrent=()=>{if(model)selectModel(true);};
 function draw(){renderer.render(scene,camera);}
 controls.addEventListener('change',draw);
 function frame(z=0) {
@@ -35,10 +60,10 @@ function frame(z=0) {
  camera.position.set(distance*.50,-distance*.64,distance*.59+z*.39);
  controls.update();draw();
 }
-new ResizeObserver(()=>{let w=innerWidth,h=innerHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();frame(model?.geometry.boundingBox?.max.z || 0);}).observe(document.body);
+new ResizeObserver(()=>{let w=innerWidth,h=innerHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();if(model)draw();else frame();}).observe(document.body);
 function dispose(object){if(object){scene.remove(object);object.geometry.dispose();object.material.dispose();}}
 window.showModel=async(id)=>{
- const request=++serial;dispose(model);dispose(paths);model=paths=null;draw();
+ const request=++serial;activeId=id;selected=false;dispose(model);dispose(paths);dispose(outline);model=paths=outline=null;ends=[];draw();
  if(!id)return;
  try{
  const response=await fetch('/mesh/'+id);
@@ -47,7 +72,7 @@ window.showModel=async(id)=>{
  if(request!==serial){geometry.dispose();return;}
  geometry.computeBoundingBox();
  model=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:0xf29349,roughness:.66,flatShading:true}));
- scene.add(model);frame(geometry.boundingBox.max.z);
+ model.visible=!paths?.visible;scene.add(model);outline=new THREE.BoxHelper(model,0x136947);outline.visible=selected;scene.add(outline);frame(geometry.boundingBox.max.z);
  const thumb=document.createElement('canvas');thumb.width=128;thumb.height=96;
  thumb.getContext('2d').drawImage(renderer.domElement,0,0,128,96);
  CD.thumbnail(id,thumb.toDataURL('image/png').split(',')[1]);
@@ -55,17 +80,24 @@ window.showModel=async(id)=>{
 };
 window.showLayers=async(id)=>{
  try{
+ const request=serial;
+ if(activeId!==id)return;
  const r=await fetch('/layers/'+id);const raw=await r.arrayBuffer();
+ if(request!==serial||id!==activeId)return;
  const view=new DataView(raw), n=view.getInt32(0,true);
  ends=Array.from(new Int32Array(raw,4,n));
- positions=new Float32Array(raw,4+4*n);
+ const positions=new Float32Array(raw,4+4*n);
  dispose(paths);
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
  paths=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:0xd66325}));scene.add(paths);
- if(model)model.visible=false;
+ paths.visible=false;
  window.layer(n-1);CD.layerCount(id,n);
  }catch{CD.viewerError('The layer preview could not be displayed.');}
 };
-window.layer=(i)=>{if(paths){paths.geometry.setDrawRange(i?ends[i-1]:0,ends[i]-(i?ends[i-1]:0));draw();}};
+window.showLayerMode=(on)=>{
+ if(!model||!paths)return;
+ model.visible=!on;paths.visible=on;
+ draw();
+};
+window.layer=(i)=>{if(paths&&i>=0&&i<ends.length){paths.geometry.setDrawRange(0,ends[i]);draw();}};
 frame();CD.ready();
-

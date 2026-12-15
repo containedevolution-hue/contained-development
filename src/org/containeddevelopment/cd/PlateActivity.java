@@ -37,6 +37,13 @@ public final class PlateActivity extends Activity {
   TextView title, detail, note;
   Button action, printerButton;
   SeekBar layer;
+
+  Button previewMode;
+
+  TextView layerNumber;
+
+  boolean showingLayers;
+
   Item current;
   Mesh mesh;
   File work, gcode;
@@ -111,6 +118,11 @@ public final class PlateActivity extends Activity {
   @Override
   public void onCreate(Bundle state) {
     super.onCreate(state);
+    getWindow()
+        .getDecorView()
+        .setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+
     prefs = getSharedPreferences("cd", MODE_PRIVATE);
     work = new File(getCacheDir(), "plate-" + id());
     work.mkdirs();
@@ -148,7 +160,7 @@ public final class PlateActivity extends Activity {
         v ->
             new AlertDialog.Builder(this)
                 .setTitle("Contained Development")
-                .setMessage("CD 0.1.0 · Open-source Android printing")
+                .setMessage("CD 0.1.1 · Open-source Android printing")
                 .setPositiveButton("Close", null)
                 .show());
     header.addView(brand);
@@ -202,6 +214,19 @@ public final class PlateActivity extends Activity {
         });
     root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
     view.loadUrl("https://plate.invalid/plate.html");
+
+    previewMode = button("View layers", () -> setLayerMode(!showingLayers));
+
+    root.addView(previewMode);
+
+    previewMode.setVisibility(View.GONE);
+
+    layerNumber = text("", 14);
+
+    root.addView(layerNumber);
+
+    layerNumber.setVisibility(View.GONE);
+
     layer = new SeekBar(this);
     root.addView(layer);
     layer.setVisibility(View.GONE);
@@ -212,7 +237,11 @@ public final class PlateActivity extends Activity {
           public void onStopTrackingTouch(SeekBar b) {}
 
           public void onProgressChanged(SeekBar b, int progress, boolean user) {
-            if (user) js("layer(" + progress + ")");
+
+            if (user) {
+              layerNumber.setText("Layers 1–" + (progress + 1) + " of " + (b.getMax() + 1));
+              js("layer(" + progress + ")");
+            }
           }
         });
     title = text("Your build plate", 21);
@@ -251,7 +280,35 @@ public final class PlateActivity extends Activity {
     if (ready) view.evaluateJavascript(code, null);
   }
 
+  void setLayerMode(boolean on) {
+
+    showingLayers = on;
+
+    layer.setVisibility(on ? View.VISIBLE : View.GONE);
+
+    layerNumber.setVisibility(on ? View.VISIBLE : View.GONE);
+
+    previewMode.setVisibility(layerReady ? View.VISIBLE : View.GONE);
+
+    previewMode.setText(on ? "View solid model" : "View layers");
+
+    layerNumber.setText("Layers 1–" + (layer.getProgress() + 1) + " of " + (layer.getMax() + 1));
+
+    js("showLayerMode(" + on + ")");
+  }
+
   public final class Display {
+
+    @JavascriptInterface
+    public void selection(String token, boolean selected) {
+
+      ui(
+          () -> {
+            if (mesh != null && meshId.equals(token))
+              detail.setText(selected ? "Selected · " + mesh.axes() : mesh.label());
+          });
+    }
+
     @JavascriptInterface
     public void ready() {
       ui(
@@ -275,7 +332,8 @@ public final class PlateActivity extends Activity {
               refresh();
               layer.setMax(Math.max(n - 1, 0));
               layer.setProgress(Math.max(n - 1, 0));
-              layer.setVisibility(View.VISIBLE);
+
+              setLayerMode(false);
             }
           });
     }
@@ -482,7 +540,11 @@ public final class PlateActivity extends Activity {
       card.addView(label, new LinearLayout.LayoutParams(dp(86), -2));
       card.setOnClickListener(
           v -> {
-            if (!working && !sending) open(row);
+            if (!working && !sending) {
+              if (current != null && current.uri.equals(row.uri) && mesh != null)
+                js("selectCurrent()");
+              else open(row);
+            }
           });
       strip.addView(card);
     }
@@ -562,6 +624,9 @@ public final class PlateActivity extends Activity {
     working = true;
     prepared = false;
     layerReady = false;
+
+    setLayerMode(false);
+
     mesh = null;
     meshId = "";
     gcode = null;
@@ -756,7 +821,11 @@ public final class PlateActivity extends Activity {
               put("material", material.getSelectedItem().toString());
               prepared = false;
               gcode = null;
-              layer.setVisibility(View.GONE);
+
+              layerReady = false;
+
+              setLayerMode(false);
+
               js("showModel(" + JSONObject.quote(meshId) + ")");
               message(settings());
               refresh();

@@ -44,6 +44,11 @@ final class Mesh {
     return true;
   }
 
+  String axes() {
+
+    return String.format(Locale.US, "X %.1f · Y %.1f · Z %.1f mm", size[0], size[1], size[2]);
+  }
+
   String label() {
     return String.format(Locale.US, "%.1f × %.1f × %.1f mm", size[0], size[1], size[2]);
   }

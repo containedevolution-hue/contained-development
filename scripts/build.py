@@ -36,7 +36,7 @@ def main():
     run(root/'node_modules/esbuild/bin/esbuild' if os.name != 'nt' else root/'node_modules/@esbuild/win32-x64/esbuild.exe','viewer.js','--bundle','--minify','--legal-comments=eof','--outfile='+str(assets/'viewer.js'))
     classes = work/'classes'
     classes.mkdir(exist_ok=True)
-    run('javac','--release','11','-classpath',android,'-d',classes,*Path('src').rglob('*.java'))
+    run('javac','-encoding','UTF-8','--release','11','-classpath',android,'-d',classes,*Path('src').rglob('*.java'))
     run('jar','cf',work/'classes.jar','-C',classes,'.')
     run(tool('d8'),'--min-api','29','--lib',android,'--output',work,work/'classes.jar')
     run(tool('aapt2'),'compile','--dir','res','-o',work/'res.zip')
@@ -51,7 +51,7 @@ def main():
             if entry.startswith('lib/arm64-v8a/liborca') and entry.endswith('.so'):
                 out.writestr(entry,original.read(entry),zipfile.ZIP_DEFLATED)
     run(tool('zipalign'),'-f','4',assembled,work/'aligned.apk')
-    release = work/'CD-0.1.0.apk'
+    release = work/'CD-0.1.1.apk'
     run(tool('apksigner'),'sign','--ks',os.environ['CD_KEYSTORE'],'--ks-pass','env:CD_STORE_PASSWORD','--out',release,work/'aligned.apk')
     run(tool('apksigner'),'verify','--verbose','--print-certs',release)
 if __name__ == '__main__':

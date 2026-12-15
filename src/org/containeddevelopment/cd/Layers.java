@@ -25,14 +25,17 @@ final class Layers {
       for (String line; (line = reader.readLine()) != null; ) {
         String lower = line.toLowerCase(Locale.ROOT);
         if (lower.startsWith(";") && lower.contains("total estimated time:"))
-          estimate = line.substring(lower.indexOf("total estimated time:") + 21).trim();
+          estimate =
+              line.substring(
+                      lower.indexOf("total estimated time:") + "total estimated time:".length())
+                  .trim();
         if (lower.startsWith(";")
             && lower.contains("estimated printing time (normal mode)")
             && line.contains("=")) estimate = line.substring(line.indexOf('=') + 1).trim();
         if (line.equals(";LAYER_CHANGE")
             || line.equals("; CHANGE_LAYER")
             || line.equals(";CHANGE_LAYER")) {
-          if (layer && (ends.isEmpty() || ends.get(ends.size() - 1) != vertices))
+          if (vertices > 0 && layer && (ends.isEmpty() || ends.get(ends.size() - 1) != vertices))
             ends.add(vertices);
           layer = true;
           continue;
