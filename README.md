@@ -8,7 +8,7 @@ CD opens on project history. Open an STL, 3MF, or ZIP or choose a previous uploa
 
 Prepare lets you select a part and resize it, rotate around an axis in degrees, or choose an outside face to lay flat. CD keeps a project copy of orientation and size changes. The top-left step orb contains nozzle, filament, wall count, infill, layer height, brim width, and automatic support settings. Empty numeric fields use the nozzle and material profile. Preview shows the prepared layers, estimated print time, and support result. Support paths are teal. Prepare returns to editing. History closes the workspace view.
 
-Devices shows the paired printer’s state and opens Wi-Fi pairing. Pair the printer in LAN-only mode with its access code. If discovery misses the printer, enter the address and serial number from its screen. An uncertain transfer stays pending until the printer reports the job or you check its screen and clear it.
+Devices shows the printer picture, serial number and status. Select the printer to configure its connection, view the live chamber camera or request cancellation of an active print. Pair the printer in LAN-only mode with its access code. If discovery misses the printer, enter the address and serial number from its screen. An uncertain transfer stays pending until the printer reports the job or you check its screen and clear it.
 
 ## Build
 
@@ -26,7 +26,7 @@ Create your own Android signing keystore with keytool. Set CD_KEYSTORE to its pa
 python scripts/build.py
 ```
 
-The signed download is `build/CD-0.1.4.apk`. The build checks the upstream Android package against its pinned SHA-256 digest and extracts the three unmodified native slicer libraries. The matching engine sources, Android native build definitions, dependency scripts, and Flashforge profiles are pinned in the MobileSlicer submodule. CD builds its own application, preview, and printer connection from source. Upstream native-build instructions are in the submodule. [MobileSlicer release source](https://github.com/MobileSlicerApp/MobileSlicer/tree/ac55c48fe87b2e8957e89a90412d0784522da446).
+The signed download is `build/CD-0.1.5.apk`. The build checks the upstream Android package against its pinned SHA-256 digest and extracts the three unmodified native slicer libraries. The matching engine sources, Android native build definitions, dependency scripts, and Flashforge profiles are pinned in the MobileSlicer submodule. CD builds its own application, preview, and printer connection from source. Upstream native-build instructions are in the submodule. [MobileSlicer release source](https://github.com/MobileSlicerApp/MobileSlicer/tree/ac55c48fe87b2e8957e89a90412d0784522da446).
 
 CD is distributed under the GNU Affero General Public License, version 3. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 

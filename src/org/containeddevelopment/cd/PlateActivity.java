@@ -45,6 +45,9 @@ public final class PlateActivity extends Activity {
   SeekBar layer;
 
   View devicesSpace;
+  CameraView cameraView;
+  String currentJob = "";
+  boolean cancelBusy;
 
   TextView layerNumber;
 
@@ -178,7 +181,12 @@ public final class PlateActivity extends Activity {
     header.addView(exit);
     historyTitle = text("Project history", 24);
     root.addView(historyTitle);
-    printerButton = button("Adventurer 5M Pro · " + networkState, this::findPrinter);
+    printerButton = button("Adventurer 5M Pro · " + networkState, this::deviceMenu);
+    try (InputStream image = getAssets().open("adventurer-5m-pro.png")) {
+      android.graphics.drawable.BitmapDrawable photo = new android.graphics.drawable.BitmapDrawable(getResources(), BitmapFactory.decodeStream(image));
+      photo.setBounds(0, 0, dp(140), dp(140));
+      printerButton.setCompoundDrawables(null, photo, null, null);
+    } catch (IOException ignored) {}
     root.addView(printerButton);
     view = new WebView(this);
     view.getSettings().setJavaScriptEnabled(true);
@@ -570,7 +578,8 @@ public final class PlateActivity extends Activity {
             && (pending || mesh != null && mesh.fits() && (!prepared || layerReady)));
     printerButton.setText(
         "Adventurer 5M Pro · "
-            + (networkState.equalsIgnoreCase("cancel") ? "Job canceled" : networkState));
+            + (networkState.equalsIgnoreCase("cancel") ? "Job canceled" : networkState)
+            + (saved("serial").isEmpty() ? "" : "\n" + saved("serial")));
   }
 
   void pick(boolean tree) {
@@ -1475,6 +1484,48 @@ public final class PlateActivity extends Activity {
             });
   }
 
+  void deviceMenu() {
+    if (saved("host").isEmpty()) {
+      findPrinter();
+      return;
+    }
+    final String job = currentJob;
+    List<String> choices = new ArrayList<>(Arrays.asList("View live camera", "Configure connection", "Search Wi-Fi"));
+    if (!cancelBusy && Printer.active(networkState)) choices.add("Cancel print");
+    new AlertDialog.Builder(this).setTitle("Adventurer 5M Pro · " + networkState)
+        .setItems(choices.toArray(new String[0]), (dialog, index) -> {
+          if (index == 0) {
+            cameraView = new CameraView(this);
+            cameraView.open();
+          } else if (index == 1) pairDialog(null, null);
+          else if (index == 2) findPrinter();
+          else confirmCancel(job);
+        }).setNegativeButton("Close", null).show();
+  }
+
+  void confirmCancel(String job) {
+    new AlertDialog.Builder(this).setTitle("Cancel this print?")
+        .setMessage(job.isEmpty() ? "Stop the current job on your Adventurer 5M Pro?" : job)
+        .setNegativeButton("Keep printing", null).setPositiveButton("Cancel print", (dialog, which) -> {
+          if (cancelBusy) return;
+          cancelBusy = true;
+          network.execute(() -> {
+            try {
+              Printer p = printer();
+              JSONObject latest = p.status();
+              if (!Printer.active(latest.optString("status")) || !job.equals(new File(latest.optString("printFileName")).getName()))
+                throw new IOException("The job has changed. Check the printer status.");
+              p.control("jobCtl_cmd", new JSONObject().put("action", "cancel").put("jobID", ""));
+              ui(() -> message("Cancel requested. Check the printer status for confirmation."));
+            } catch (Exception e) {
+              ui(() -> message(error(e)));
+            } finally {
+              ui(() -> { cancelBusy = false; inspect(false); });
+            }
+          });
+        }).show();
+  }
+
   Printer printer() throws IOException {
     return new Printer(this, saved("host"), saved("serial"), saved("code"));
   }
@@ -1520,6 +1571,7 @@ public final class PlateActivity extends Activity {
                       job = saved("pending"),
                       name = new File(data.optString("printFileName")).getName();
                   networkState = state;
+                  currentJob = name;
                   if (!job.isEmpty()
                       && job.equals(name)
                       && ("printing".equalsIgnoreCase(state)
@@ -1576,6 +1628,7 @@ public final class PlateActivity extends Activity {
   @Override
   protected void onPause() {
     handler.removeCallbacks(poll);
+    if (cameraView != null) cameraView.close();
     super.onPause();
   }
 

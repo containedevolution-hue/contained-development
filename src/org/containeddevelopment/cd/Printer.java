@@ -149,6 +149,33 @@ final class Printer {
     return detail;
   }
 
+  void control(String command, JSONObject args) throws Exception {
+    request("/control", new JSONObject().put("payload", new JSONObject().put("cmd", command).put("args", args)));
+  }
+
+  static boolean active(String state) {
+    return Arrays.asList("printing", "pause", "paused", "pausing", "heating", "preparing", "preheat").contains(state.toLowerCase(Locale.ROOT));
+  }
+
+  HttpURLConnection camera() throws Exception {
+    String address = status().optString("cameraStreamUrl");
+    if (address.isEmpty()) {
+      control("streamCtrl_cmd", new JSONObject().put("action", "open"));
+      for (int i = 0; i < 4 && address.isEmpty(); i++) {
+        Thread.sleep(500);
+        address = status().optString("cameraStreamUrl");
+      }
+    }
+    URL url = address.isEmpty() ? new URL("http", host, 8080, "/?action=stream") : new URL(address);
+    if (!url.getProtocol().equals("http") || !url.getHost().equals(host) || url.getUserInfo() != null)
+      throw new IOException("The camera address does not match the paired printer.");
+    HttpURLConnection c = (HttpURLConnection) wifi.openConnection(url, java.net.Proxy.NO_PROXY);
+    c.setInstanceFollowRedirects(false);
+    c.setConnectTimeout(4000);
+    c.setReadTimeout(6000);
+    return c;
+  }
+
   static boolean idle(JSONObject detail) {
     String state = detail.optString("status");
     return state.equalsIgnoreCase("ready")
