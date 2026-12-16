@@ -8,14 +8,43 @@ import java.util.*;
 
 final class Thumbnails {
   static void render(File stl, File png) throws IOException {
+    Bitmap image = draw(stl, 128, 96);
+    try (OutputStream out = new FileOutputStream(png)) {
+      image.compress(Bitmap.CompressFormat.PNG, 100, out);
+    } finally {
+      image.recycle();
+    }
+  }
+
+  static byte[] forPrinter(File stl, int width, int height) throws IOException {
+    Bitmap image = draw(stl, width, height);
+    int[] pixels = new int[width * height];
+    image.getPixels(pixels, 0, width, 0, 0, width, height);
+    image.recycle();
+    byte[] rgba = new byte[pixels.length * 4];
+    int i = 0;
+    for (int y = height - 1; y >= 0; y--)
+      for (int x = 0; x < width; x++) {
+        int argb = pixels[y * width + x];
+        rgba[i++] = (byte) (argb >> 16);
+        rgba[i++] = (byte) (argb >> 8);
+        rgba[i++] = (byte) argb;
+        rgba[i++] = (byte) (argb >>> 24);
+      }
+    return rgba;
+  }
+
+  private static Bitmap draw(File stl, int width, int height) throws IOException {
     try (RandomAccessFile file = new RandomAccessFile(stl, "r")) {
-      if (file.length() < 134 || file.length() > 256L << 20) return;
+      if (file.length() < 134 || file.length() > 256L << 20)
+        throw new IOException("Invalid model preview.");
       ByteBuffer buf =
           file.getChannel()
               .map(FileChannel.MapMode.READ_ONLY, 0, file.length())
               .order(ByteOrder.LITTLE_ENDIAN);
       int count = buf.getInt(80);
-      if (count <= 0 || 84L + 50L * count != file.length()) return;
+      if (count <= 0 || 84L + 50L * count != file.length())
+        throw new IOException("Invalid model triangles.");
       int step = Math.max(1, (count + 8999) / 9000);
       ArrayList<float[]> faces = new ArrayList<>();
       float minX = Float.POSITIVE_INFINITY, minY = minX, maxX = -minX, maxY = -minX;
@@ -40,10 +69,14 @@ final class Thumbnails {
         tri[7] = Math.max(0, Math.min(1, light));
         faces.add(tri);
       }
-      float scale = Math.min(116 / Math.max(.001f, maxX - minX), 82 / Math.max(.001f, maxY - minY));
-      float dx = 64 - (maxX + minX) * .5f * scale, dy = 48 - (maxY + minY) * .5f * scale;
+      float scale =
+          Math.min(
+              (width - 12) / Math.max(.001f, maxX - minX),
+              (height - 14) / Math.max(.001f, maxY - minY));
+      float dx = width * .5f - (maxX + minX) * .5f * scale,
+          dy = height * .5f - (maxY + minY) * .5f * scale;
       faces.sort(Comparator.comparingDouble(f -> f[6]));
-      Bitmap image = Bitmap.createBitmap(128, 96, Bitmap.Config.ARGB_8888);
+      Bitmap image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
       Canvas canvas = new Canvas(image);
       canvas.drawColor(0xffeeeae1);
       Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -57,11 +90,7 @@ final class Thumbnails {
         p.close();
         canvas.drawPath(p, paint);
       }
-      try (OutputStream out = new FileOutputStream(png)) {
-        image.compress(Bitmap.CompressFormat.PNG, 100, out);
-      } finally {
-        image.recycle();
-      }
+      return image;
     }
   }
 }

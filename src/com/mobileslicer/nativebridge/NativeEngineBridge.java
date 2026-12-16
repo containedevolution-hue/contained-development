@@ -18,6 +18,9 @@ public final class NativeEngineBridge {
 
   public static native boolean nativeSetConfigJson(long handle, String config);
 
+  public static native boolean nativeAddSliceThumbnailRgba(
+      long handle, int width, int height, String format, String role, byte[] rgba);
+
   public static native boolean nativeSlice(long handle);
 
   public static native boolean nativeWriteGcodeToFile(long handle, String output);

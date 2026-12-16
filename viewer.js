@@ -26,12 +26,13 @@ const grid = new THREE.GridHelper(220,22,0xc3a98e,0x797e72);
 grid.rotation.x=Math.PI/2;
 grid.position.z=-.01;
 scene.add(grid);
-let model, paths, outline, activeId='', ends=[], serial=0;
+let model, paths, activeId='', ends=[], serial=0;
 let tap=null, selected=false;
 const hitTest=new THREE.Raycaster();
 function selectModel(on){
  selected=on;
- if(outline)outline.visible=on;
+ if(model)model.material.color.setHex(on?0x168f88:0xf29349);
+ if(paths)paths.material.color.setHex(on?0x168f88:0xd66325);
  if(activeId)CD.selection(activeId,on);
  draw();
 }
@@ -62,8 +63,8 @@ function frame(z=0) {
 }
 new ResizeObserver(()=>{let w=innerWidth,h=innerHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();if(model)draw();else frame();}).observe(document.body);
 function dispose(object){if(object){scene.remove(object);object.geometry.dispose();object.material.dispose();}}
-window.showModel=async(id)=>{
- const request=++serial;activeId=id;selected=false;dispose(model);dispose(paths);dispose(outline);model=paths=outline=null;ends=[];draw();
+window.showModel=async(id,select=false)=>{
+ const request=++serial;activeId=id;selected=false;dispose(model);dispose(paths);model=paths=null;ends=[];draw();
  if(!id)return;
  try{
  const response=await fetch('/mesh/'+id);
@@ -72,9 +73,10 @@ window.showModel=async(id)=>{
  if(request!==serial){geometry.dispose();return;}
  geometry.computeBoundingBox();
  model=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({color:0xf29349,roughness:.66,flatShading:true}));
- model.visible=!paths?.visible;scene.add(model);outline=new THREE.BoxHelper(model,0x136947);outline.visible=selected;scene.add(outline);frame(geometry.boundingBox.max.z);
+ model.visible=!paths?.visible;scene.add(model);frame(geometry.boundingBox.max.z);
  const thumb=document.createElement('canvas');thumb.width=128;thumb.height=96;
  thumb.getContext('2d').drawImage(renderer.domElement,0,0,128,96);
+ if(select)selectModel(true);
  CD.thumbnail(id,thumb.toDataURL('image/png').split(',')[1]);
  }catch{CD.viewerError('The model preview could not be displayed.');}
 };
@@ -89,7 +91,7 @@ window.showLayers=async(id)=>{
  const positions=new Float32Array(raw,4+4*n);
  dispose(paths);
  const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
- paths=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:0xd66325}));scene.add(paths);
+ paths=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:selected?0x168f88:0xd66325}));scene.add(paths);
  paths.visible=false;
  window.layer(n-1);CD.layerCount(id,n);
  }catch{CD.viewerError('The layer preview could not be displayed.');}

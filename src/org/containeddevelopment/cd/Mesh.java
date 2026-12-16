@@ -39,6 +39,22 @@ final class Mesh {
     }
   }
 
+  static Mesh resized(File original, File target, double factor) throws IOException {
+    java.nio.file.Files.copy(original.toPath(), target.toPath());
+    try (RandomAccessFile file = new RandomAccessFile(target, "rw")) {
+      ByteBuffer buffer =
+          file.getChannel()
+              .map(FileChannel.MapMode.READ_WRITE, 0, file.length())
+              .order(ByteOrder.LITTLE_ENDIAN);
+      for (int offset = 84; offset < buffer.capacity(); offset += 50)
+        for (int i = 0; i < 9; i++) {
+          int at = offset + 12 + i * 4;
+          buffer.putFloat(at, (float) (buffer.getFloat(at) * factor));
+        }
+    }
+    return new Mesh(target);
+  }
+
   boolean fits() {
     for (double extent : size) if (extent <= 0 || extent > 220.001) return false;
     return true;

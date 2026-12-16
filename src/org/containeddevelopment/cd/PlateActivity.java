@@ -47,6 +47,10 @@ public final class PlateActivity extends Activity {
   Item current;
   Mesh mesh;
   File work, gcode;
+  Button resizeButton;
+  String originalId;
+  Mesh originalMesh;
+  String supports = "Off";
   String meshId = "", estimate = "", networkState = "Pair printer";
   boolean working, prepared, ready, polling, sending;
   int revision;
@@ -160,7 +164,7 @@ public final class PlateActivity extends Activity {
         v ->
             new AlertDialog.Builder(this)
                 .setTitle("Contained Development")
-                .setMessage("CD 0.1.2 · Open-source Android printing")
+                .setMessage("CD 0.1.3 · Open-source Android printing")
                 .setPositiveButton("Close", null)
                 .show());
     header.addView(brand);
@@ -250,6 +254,9 @@ public final class PlateActivity extends Activity {
     root.addView(title);
     detail = text("220 × 220 × 220 mm", 15);
     root.addView(detail);
+    resizeButton = button("Resize", this::resize);
+    root.addView(resizeButton);
+    resizeButton.setVisibility(View.GONE);
     gallery = new HorizontalScrollView(this);
     strip = new LinearLayout(this);
     gallery.addView(strip);
@@ -304,8 +311,10 @@ public final class PlateActivity extends Activity {
 
       ui(
           () -> {
-            if (mesh != null && meshId.equals(token))
+            if (mesh != null && meshId.equals(token)) {
               detail.setText(selected ? "Selected · " + mesh.axes() : mesh.label());
+              resizeButton.setVisibility(selected ? View.VISIBLE : View.GONE);
+            }
           });
     }
 
@@ -629,6 +638,8 @@ public final class PlateActivity extends Activity {
 
     mesh = null;
     meshId = "";
+    supports = "Off";
+    resizeButton.setVisibility(View.GONE);
     gcode = null;
     title.setText(row.name);
     detail.setText("");
@@ -750,6 +761,8 @@ public final class PlateActivity extends Activity {
     ui(
         () -> {
           if (task != revision) return;
+          originalId = token;
+          originalMesh = geometry;
           mesh = geometry;
           meshId = token;
           working = false;
@@ -791,6 +804,82 @@ public final class PlateActivity extends Activity {
     send();
   }
 
+  void resize() {
+    if (working || sending || mesh == null) return;
+    LinearLayout box = form();
+    Spinner axis =
+        spinner(
+            box, "Dimension", new String[] {"Width (X)", "Depth (Y)", "Height (Z)"}, "Width (X)");
+    EditText size = field(box, "Size in millimeters", "");
+    size.setInputType(
+        android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+    axis.setOnItemSelectedListener(
+        new AdapterView.OnItemSelectedListener() {
+          public void onNothingSelected(AdapterView<?> parent) {}
+
+          public void onItemSelected(AdapterView<?> parent, View v, int i, long id) {
+            size.setText(String.format(Locale.US, "%.3f", mesh.size[i]));
+            size.selectAll();
+          }
+        });
+    box.addView(text("All three dimensions scale together.", 15));
+    AlertDialog d =
+        new AlertDialog.Builder(this)
+            .setTitle("Resize in millimeters")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Apply", null)
+            .create();
+    d.show();
+    d.getButton(-1)
+        .setOnClickListener(
+            v -> {
+              int i = axis.getSelectedItemPosition();
+              double mm;
+              try {
+                mm = Double.parseDouble(size.getText().toString().trim().replace(',', '.'));
+              } catch (NumberFormatException e) {
+                mm = 0;
+              }
+              double factor = mm / originalMesh.size[i];
+              if (!(factor > 0)
+                  || !Double.isFinite(factor)
+                  || Arrays.stream(originalMesh.size).max().orElse(0) * factor > 220.001) {
+                size.setError("Choose a size that fits the 220 mm build volume.");
+                return;
+              }
+              d.dismiss();
+              int task = ++revision;
+              String token = id();
+              File original = new File(work, originalId + ".stl");
+              working = true;
+              refresh();
+              worker.execute(
+                  () -> {
+                    try {
+                      Mesh next = Mesh.resized(original, new File(work, token + ".stl"), factor);
+                      ui(
+                          () -> {
+                            if (task != revision) return;
+                            mesh = next;
+                            meshId = token;
+                            working = false;
+                            prepared = false;
+                            layerReady = false;
+                            gcode = null;
+                            setLayerMode(false);
+                            detail.setText(mesh.label());
+                            message(settings());
+                            js("showModel(" + JSONObject.quote(token) + ",true)");
+                            refresh();
+                          });
+                    } catch (Exception e) {
+                      fail(task, error(e));
+                    }
+                  });
+            });
+  }
+
   void setup() {
     setup(false);
   }
@@ -810,6 +899,8 @@ public final class PlateActivity extends Activity {
             "Loaded filament",
             new String[] {"PLA", "PLA+", "PETG", "ASA"},
             prefs.getString("material", "PLA"));
+    Spinner support =
+        spinner(box, "Automatic supports", new String[] {"Off", "Normal", "Tree"}, supports);
     new AlertDialog.Builder(this)
         .setTitle("Print setup")
         .setView(box)
@@ -817,6 +908,8 @@ public final class PlateActivity extends Activity {
         .setPositiveButton(
             "Use settings",
             (d, w) -> {
+              supports = support.getSelectedItem().toString();
+              resizeButton.setVisibility(View.GONE);
               put("nozzle", nozzle.getSelectedItem().toString());
               put("material", material.getSelectedItem().toString());
               prepared = false;
@@ -864,6 +957,7 @@ public final class PlateActivity extends Activity {
     working = true;
     String token = meshId;
     int task = revision;
+    String chosenSupports = supports;
     String profile = saved("nozzle") + "/" + saved("material");
     message("Preparing layers on your phone…");
     refresh();
@@ -884,7 +978,17 @@ public final class PlateActivity extends Activity {
               require(
                   h,
                   NativeEngineBridge.nativeLoadModel(h, new File(work, token + ".stl").getPath()));
-              require(h, NativeEngineBridge.nativeSetConfigJson(h, config));
+              JSONObject options = new JSONObject(config);
+              options.put("enable_support", !chosenSupports.equals("Off"));
+              if (!chosenSupports.equals("Off"))
+                options.put(
+                    "support_type", chosenSupports.equals("Tree") ? "tree(auto)" : "normal(auto)");
+              require(h, NativeEngineBridge.nativeSetConfigJson(h, options.toString()));
+              byte[] picture = Thumbnails.forPrinter(new File(work, token + ".stl"), 140, 110);
+              require(
+                  h,
+                  NativeEngineBridge.nativeAddSliceThumbnailRgba(
+                      h, 140, 110, "PNG", "gcode", picture));
               require(h, NativeEngineBridge.nativeSlice(h));
               timing = NativeEngineBridge.nativeGetGcodeSummary(h);
               require(h, NativeEngineBridge.nativeWriteGcodeToFile(h, result.getPath()));
@@ -925,31 +1029,62 @@ public final class PlateActivity extends Activity {
     return input;
   }
 
-  void findPrinter(){
-    if(sending)return;
-    LinearLayout box=form();
-    TextView status=text("Searching your Wi-Fi for a 5M Pro…",16);
+  void findPrinter() {
+    if (sending) return;
+    LinearLayout box = form();
+    TextView status = text("Searching your Wi-Fi for a 5M Pro…", 16);
     box.addView(status);
-    AlertDialog search=new AlertDialog.Builder(this).setTitle("Printers on Wi-Fi").setView(box)
-        .setNeutralButton("Enter manually",(d,w)->pairDialog(null,null))
-        .setNegativeButton("Close",null).setPositiveButton("Search again",null).create();
+    AlertDialog search =
+        new AlertDialog.Builder(this)
+            .setTitle("Printers on Wi-Fi")
+            .setView(box)
+            .setNeutralButton("Enter manually", (d, w) -> pairDialog(null, null))
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Search again", null)
+            .create();
     search.show();
-    Button retry=search.getButton(-1);retry.setVisibility(View.GONE);
-    retry.setOnClickListener(v->{search.dismiss();findPrinter();});
-    network.execute(()->{
-      try{
-        Map<String,String> printers=Printer.discover(this);
-        ui(()->{
-          if(!search.isShowing())return;
-          retry.setVisibility(View.VISIBLE);
-          if(printers.isEmpty()){status.setText("No 5M Pro found. Once the printer has restarted, check that both devices are on the same Wi-Fi and search again.");return;}
-          status.setText("Choose your printer.");
-          for(Map.Entry<String,String> entry:printers.entrySet()){
-            box.addView(button("Adventurer 5M Pro · "+entry.getKey(),()->{search.dismiss();pairDialog(entry.getKey(),entry.getValue());}));
+    Button retry = search.getButton(-1);
+    retry.setVisibility(View.GONE);
+    retry.setOnClickListener(
+        v -> {
+          search.dismiss();
+          findPrinter();
+        });
+    network.execute(
+        () -> {
+          try {
+            Map<String, String> printers = Printer.discover(this);
+            ui(
+                () -> {
+                  if (!search.isShowing()) return;
+                  retry.setVisibility(View.VISIBLE);
+                  if (printers.isEmpty()) {
+                    status.setText(
+                        "No 5M Pro found. Once the printer has restarted, check that both devices"
+                            + " are on the same Wi-Fi and search again.");
+                    return;
+                  }
+                  status.setText("Choose your printer.");
+                  for (Map.Entry<String, String> entry : printers.entrySet()) {
+                    box.addView(
+                        button(
+                            "Adventurer 5M Pro · " + entry.getKey(),
+                            () -> {
+                              search.dismiss();
+                              pairDialog(entry.getKey(), entry.getValue());
+                            }));
+                  }
+                });
+          } catch (Exception e) {
+            ui(
+                () -> {
+                  if (search.isShowing()) {
+                    status.setText(error(e));
+                    retry.setVisibility(View.VISIBLE);
+                  }
+                });
           }
         });
-      }catch(Exception e){ui(()->{if(search.isShowing()){status.setText(error(e));retry.setVisibility(View.VISIBLE);}});}
-    });
   }
 
   void pairDialog(String foundHost, String foundSerial) {
@@ -961,15 +1096,22 @@ public final class PlateActivity extends Activity {
         serial =
             field(
                 box, "Printer serial number", foundSerial == null ? saved("serial") : foundSerial);
-    boolean discovered=foundHost!=null;
-    if(discovered){host.setVisibility(View.GONE);serial.setVisibility(View.GONE);}
-    EditText code = field(box, "Access code", (discovered&&!foundSerial.equals(saved("serial")))?"":saved("code"));
+    boolean discovered = foundHost != null;
+    if (discovered) {
+      host.setVisibility(View.GONE);
+      serial.setVisibility(View.GONE);
+    }
+    EditText code =
+        field(
+            box,
+            "Access code",
+            (discovered && !foundSerial.equals(saved("serial"))) ? "" : saved("code"));
     code.setInputType(129);
     AlertDialog dialog =
         new AlertDialog.Builder(this)
             .setTitle("Adventurer 5M Pro")
             .setView(box)
-            .setNeutralButton("Search Wi-Fi", (d,w)->findPrinter())
+            .setNeutralButton("Search Wi-Fi", (d, w) -> findPrinter())
             .setNegativeButton("Close", null)
             .setPositiveButton("Connect", null)
             .create();
