@@ -1,6 +1,6 @@
 # CD
 
-Contained Development is a free Android app that prepares a downloaded model on your phone and sends it over your home Wi-Fi to a Flashforge Adventurer 5M Pro.
+Contained Development (CD) is a free Android app in the Contained Evolution family that prepares a downloaded model on your phone and sends it over your home Wi-Fi to a Flashforge Adventurer 5M Pro.
 
 [Download CD for Android](https://github.com/containedevolution-hue/contained-development/releases/latest). Choose the CD Android package from the release assets. This release targets 64-bit ARM Android phones running Android 10 or newer. The first hardware walkthrough is targeted at the Samsung Galaxy S24 Ultra.
 
