@@ -6,7 +6,7 @@ import java.util.*;
 import java.util.regex.*;
 
 final class Layers {
-  private static final Pattern PARAM = Pattern.compile("([XYZE])(-?[0-9]+(?:\\.[0-9]+)?)");
+  private static final Pattern PARAM = Pattern.compile("([XYZE])([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+))");
 
   private static void little(DataOutputStream out, int value) throws IOException {
     out.writeInt(Integer.reverseBytes(value));

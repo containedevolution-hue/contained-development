@@ -26,7 +26,7 @@ Create your own Android signing keystore with keytool. Set CD_KEYSTORE to its pa
 python scripts/build.py
 ```
 
-The signed download is `build/CD-0.1.5.apk`. The build checks the upstream Android package against its pinned SHA-256 digest and extracts the three unmodified native slicer libraries. The matching engine sources, Android native build definitions, dependency scripts, and Flashforge profiles are pinned in the MobileSlicer submodule. CD builds its own application, preview, and printer connection from source. Upstream native-build instructions are in the submodule. [MobileSlicer release source](https://github.com/MobileSlicerApp/MobileSlicer/tree/ac55c48fe87b2e8957e89a90412d0784522da446).
+The signed download is `build/CD-0.1.6.apk`. The build checks the upstream Android package against its pinned SHA-256 digest and extracts the three unmodified native slicer libraries. The matching engine sources, Android native build definitions, dependency scripts, and Flashforge profiles are pinned in the MobileSlicer submodule. CD builds its own application, preview, and printer connection from source. Upstream native-build instructions are in the submodule. [MobileSlicer release source](https://github.com/MobileSlicerApp/MobileSlicer/tree/ac55c48fe87b2e8957e89a90412d0784522da446).
 
 CD is distributed under the GNU Affero General Public License, version 3. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
