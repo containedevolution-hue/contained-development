@@ -28,7 +28,13 @@ public final class PlateActivity extends Activity {
   final Map<String, Item> items = new LinkedHashMap<>();
   final List<Item> folder = new ArrayList<>();
   final Set<String> thumbnailAttempts = new HashSet<>();
-  HorizontalScrollView gallery;
+  ScrollView gallery;
+  LinearLayout toolsRow, files, nav;
+  TextView summary, historyTitle;
+  Button orb, exit, flat;
+  String stage = "History", projectKey = "";
+  boolean selected, picking, openPreview;
+  String walls = "", infill = "", height = "", brim = "";
   boolean thumbnailBusy, layerReady;
   final int ink = 0xff262922, paper = 0xfff4f1ea, orange = 0xfff18b43;
   SharedPreferences prefs;
@@ -38,7 +44,7 @@ public final class PlateActivity extends Activity {
   Button action, printerButton;
   SeekBar layer;
 
-  Button previewMode;
+  View devicesSpace;
 
   TextView layerNumber;
 
@@ -48,8 +54,7 @@ public final class PlateActivity extends Activity {
   Mesh mesh;
   File work, gcode;
   Button resizeButton;
-  String originalId;
-  Mesh originalMesh;
+  PopupWindow configuration;
   String supports = "Off";
   String meshId = "", estimate = "", networkState = "Pair printer";
   boolean working, prepared, ready, polling, sending;
@@ -158,18 +163,23 @@ public final class PlateActivity extends Activity {
     LinearLayout header = new LinearLayout(this);
     header.setGravity(Gravity.CENTER_VERTICAL);
     root.addView(header);
-    TextView brand = text("CD", 28);
-    brand.setTypeface(Typeface.DEFAULT, 1);
-    brand.setOnClickListener(
-        v ->
-            new AlertDialog.Builder(this)
-                .setTitle("Contained Development")
-                .setMessage("CD 0.1.3 · Open-source Android printing")
-                .setPositiveButton("Close", null)
-                .show());
-    header.addView(brand);
-    printerButton = button("Adventurer 5M Pro · " + networkState, () -> findPrinter());
-    header.addView(printerButton, new LinearLayout.LayoutParams(0, -2, 1));
+    orb = button("History", this::setup);
+    android.graphics.drawable.GradientDrawable circle =
+        new android.graphics.drawable.GradientDrawable();
+    circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+    circle.setColor(0xfff7a75f);
+    orb.setBackground(circle);
+    orb.setPadding(0, 0, 0, 0);
+    orb.setTextSize(12);
+    orb.setElevation(dp(6));
+    header.addView(orb, new LinearLayout.LayoutParams(dp(62), dp(62)));
+    header.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+    exit = button("History", this::leave);
+    header.addView(exit);
+    historyTitle = text("Project history", 24);
+    root.addView(historyTitle);
+    printerButton = button("Adventurer 5M Pro · " + networkState, this::findPrinter);
+    root.addView(printerButton);
     view = new WebView(this);
     view.getSettings().setJavaScriptEnabled(true);
     view.getSettings().setAllowFileAccess(false);
@@ -219,12 +229,6 @@ public final class PlateActivity extends Activity {
     root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
     view.loadUrl("https://plate.invalid/plate.html");
 
-    previewMode = button("View layers", () -> setLayerMode(!showingLayers));
-
-    root.addView(previewMode);
-
-    previewMode.setVisibility(View.GONE);
-
     layerNumber = text("", 14);
 
     root.addView(layerNumber);
@@ -255,23 +259,36 @@ public final class PlateActivity extends Activity {
     detail = text("220 × 220 × 220 mm", 15);
     root.addView(detail);
     resizeButton = button("Resize", this::resize);
-    root.addView(resizeButton);
+    toolsRow = new LinearLayout(this);
+    root.addView(toolsRow);
+    toolsRow.addView(resizeButton);
+    toolsRow.addView(button("Rotate", this::rotate));
+    flat = button("Lay flat", () -> faceMode(!picking));
+    toolsRow.addView(flat);
     resizeButton.setVisibility(View.GONE);
-    gallery = new HorizontalScrollView(this);
+    gallery = new ScrollView(this);
     strip = new LinearLayout(this);
+    strip.setOrientation(1);
     gallery.addView(strip);
-    root.addView(gallery);
+    root.addView(gallery, new LinearLayout.LayoutParams(-1, 0, 1));
     gallery.setOnScrollChangeListener((v, x, y, oldX, oldY) -> nextThumbnail());
-    LinearLayout files = new LinearLayout(this);
+    files = new LinearLayout(this);
     root.addView(files);
     files.addView(button("Open file", () -> pick(false)));
     files.addView(button("Model folder", () -> pick(true)));
-    files.addView(button("Setup", this::setup));
+    summary = text("", 16);
+    root.addView(summary);
     note = text("", 15);
     root.addView(note);
     action = button("Prepare print", this::primary);
     action.setBackgroundTintList(ColorStateList.valueOf(orange));
     root.addView(action);
+    devicesSpace = new Space(this);
+    root.addView(devicesSpace, new LinearLayout.LayoutParams(1, 0, 1));
+    nav = new LinearLayout(this);
+    root.addView(nav);
+    for (String tab : new String[] {"Prepare", "Preview", "Devices"})
+      nav.addView(button(tab, () -> navigate(tab)), new LinearLayout.LayoutParams(0, -2, 1));
     refresh();
     Item intentItem = incoming(getIntent());
     reload(intentItem);
@@ -287,6 +304,129 @@ public final class PlateActivity extends Activity {
     if (ready) view.evaluateJavascript(code, null);
   }
 
+  void leave() {
+    if (stage.equals("History")) {
+      finish();
+      return;
+    }
+    navigate("History");
+  }
+
+  @Override
+  public void onBackPressed() {
+    if (picking) {
+      faceMode(false);
+      return;
+    }
+    if (stage.equals("Preview")) navigate("Prepare");
+    else leave();
+  }
+
+  void navigate(String next) {
+    if (picking) faceMode(false);
+    if (next.equals("Preview") && mesh == null && !working) {
+      stage = "History";
+      message("Open a project to prepare its preview.");
+      refresh();
+      return;
+    }
+    stage = next;
+    openPreview = false;
+    if (next.equals("History")) {
+      drawItems();
+      message(items.isEmpty() ? "Open a model to start a project." : "");
+    }
+    if (stage.equals("Preview") && mesh != null && !prepared && !working) {
+      openPreview = true;
+      prepare();
+    }
+    setLayerMode(stage.equals("Preview") && layerReady);
+    if (stage.equals("Devices")) inspect(false);
+    refresh();
+  }
+
+  void faceMode(boolean on) {
+    picking = on;
+    flat.setText(on ? "Cancel" : "Lay flat");
+    js("pickFace(" + on + ")");
+    message(on ? "Tap the outside face to place on the plate." : settings());
+  }
+
+  void rotate() {
+    if (working || sending || mesh == null) return;
+    LinearLayout box = form();
+    Spinner axis = spinner(box, "Rotate around axis", new String[] {"X", "Y", "Z"}, "X");
+    EditText degrees = field(box, "Degrees", "90");
+    degrees.selectAll();
+    degrees.setInputType(8194 | 4096);
+    AlertDialog d =
+        new AlertDialog.Builder(this)
+            .setTitle("Rotate part")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Apply", null)
+            .create();
+    d.show();
+    d.getButton(-1)
+        .setOnClickListener(
+            v -> {
+              try {
+                double a =
+                    Double.parseDouble(degrees.getText().toString().trim().replace(',', '.'));
+                if (!Double.isFinite(a)) throw new NumberFormatException();
+                int i = axis.getSelectedItemPosition();
+                d.dismiss();
+                transform(
+                    1, i == 0 ? 1 : 0, i == 1 ? 1 : 0, i == 2 ? 1 : 0, Math.toRadians(a % 360));
+              } catch (NumberFormatException e) {
+                degrees.setError("Enter an angle in degrees.");
+              }
+            });
+  }
+
+  void transform(double scale, double x, double y, double z, double angle) {
+    if (mesh == null || working || sending) return;
+    int task = ++revision;
+    String token = id();
+    File source = new File(work, meshId + ".stl"), out = new File(work, token + ".stl");
+    String key = projectKey;
+    working = true;
+    refresh();
+    worker.execute(
+        () -> {
+          try {
+            Mesh next = Mesh.transformed(source, out, scale, x, y, z, angle);
+            File durable = new File(getFilesDir(), key + ".stl"),
+                tmp = new File(getFilesDir(), token + ".tmp");
+            Files.copy(out.toPath(), tmp.toPath());
+            Files.move(
+                tmp.toPath(),
+                durable.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            ui(
+                () -> {
+                  if (task != revision) return;
+                  mesh = next;
+                  meshId = token;
+                  working = false;
+                  prepared = false;
+                  layerReady = false;
+                  gcode = null;
+                  estimate = "";
+                  selected = true;
+                  setLayerMode(false);
+                  detail.setText(mesh.axes());
+                  message(next.fits() ? settings() : "Part exceeds the build volume.");
+                  js("showModel(" + JSONObject.quote(token) + ",true)");
+                  refresh();
+                });
+          } catch (Exception e) {
+            fail(task, error(e));
+          }
+        });
+  }
+
   void setLayerMode(boolean on) {
 
     showingLayers = on;
@@ -294,10 +434,6 @@ public final class PlateActivity extends Activity {
     layer.setVisibility(on ? View.VISIBLE : View.GONE);
 
     layerNumber.setVisibility(on ? View.VISIBLE : View.GONE);
-
-    previewMode.setVisibility(layerReady ? View.VISIBLE : View.GONE);
-
-    previewMode.setText(on ? "View solid model" : "View layers");
 
     layerNumber.setText("Layers 1–" + (layer.getProgress() + 1) + " of " + (layer.getMax() + 1));
 
@@ -307,13 +443,30 @@ public final class PlateActivity extends Activity {
   public final class Display {
 
     @JavascriptInterface
+    public void flatFace(String token, double nx, double ny, double nz) {
+      ui(
+          () -> {
+            if (!picking || !token.equals(meshId)) return;
+            faceMode(false);
+            double length = Math.hypot(nx, ny);
+            transform(
+                1,
+                length > 1e-8 ? -ny / length : 1,
+                length > 1e-8 ? nx / length : 0,
+                0,
+                Math.acos(Math.max(-1, Math.min(1, -nz))));
+          });
+    }
+
+    @JavascriptInterface
     public void selection(String token, boolean selected) {
 
       ui(
           () -> {
             if (mesh != null && meshId.equals(token)) {
               detail.setText(selected ? "Selected · " + mesh.axes() : mesh.label());
-              resizeButton.setVisibility(selected ? View.VISIBLE : View.GONE);
+              PlateActivity.this.selected = selected;
+              refresh();
             }
           });
     }
@@ -342,7 +495,10 @@ public final class PlateActivity extends Activity {
               layer.setMax(Math.max(n - 1, 0));
               layer.setProgress(Math.max(n - 1, 0));
 
-              setLayerMode(false);
+              if (openPreview && stage.equals("Prepare")) stage = "Preview";
+              openPreview = false;
+              setLayerMode(stage.equals("Preview"));
+              refresh();
             }
           });
     }
@@ -371,18 +527,50 @@ public final class PlateActivity extends Activity {
   }
 
   void refresh() {
+    boolean history = stage.equals("History"),
+        devices = stage.equals("Devices"),
+        edit = stage.equals("Prepare"),
+        preview = stage.equals("Preview");
+    boolean plate = edit || preview;
+    orb.setText(stage);
+    exit.setText(history ? "Exit" : "History");
+    historyTitle.setVisibility(history || devices ? View.VISIBLE : View.GONE);
+    historyTitle.setText(devices ? "Devices" : "Project history");
+    printerButton.setVisibility(devices ? View.VISIBLE : View.GONE);
+    view.setVisibility(plate ? View.VISIBLE : View.GONE);
+    title.setVisibility(plate ? View.VISIBLE : View.GONE);
+    detail.setVisibility(plate ? View.VISIBLE : View.GONE);
+    files.setVisibility(history || (edit && mesh == null && !working) ? View.VISIBLE : View.GONE);
+    gallery.setVisibility(history ? View.VISIBLE : View.GONE);
+    toolsRow.setVisibility(edit && selected && mesh != null && !working ? View.VISIBLE : View.GONE);
+    resizeButton.setVisibility(View.VISIBLE);
+    devicesSpace.setVisibility(devices ? View.VISIBLE : View.GONE);
+    layer.setVisibility(preview && layerReady ? View.VISIBLE : View.GONE);
+    layerNumber.setVisibility(layer.getVisibility());
+    summary.setText(estimate);
+    summary.setVisibility(plate && prepared && !estimate.isEmpty() ? View.VISIBLE : View.GONE);
+    action.setVisibility(
+        plate && mesh != null || devices && !saved("pending").isEmpty() ? View.VISIBLE : View.GONE);
+    for (int i = 0; i < nav.getChildCount(); i++) {
+      Button tab = (Button) nav.getChildAt(i);
+      tab.setTextColor(tab.getText().equals(stage) ? 0xff006c64 : ink);
+    }
     boolean pending = !saved("pending").isEmpty();
     action.setText(
         sending
             ? "Sending…"
             : pending
                 ? "Check print status"
-                : working ? "Preparing…" : prepared ? "Print" : "Prepare print");
+                : working
+                    ? "Preparing…"
+                    : prepared ? (edit ? "View preview" : "Print") : "Prepare print");
     action.setEnabled(
         !working
             && !sending
             && (pending || mesh != null && mesh.fits() && (!prepared || layerReady)));
-    printerButton.setText("Adventurer 5M Pro · " + networkState);
+    printerButton.setText(
+        "Adventurer 5M Pro · "
+            + (networkState.equalsIgnoreCase("cancel") ? "Job canceled" : networkState));
   }
 
   void pick(boolean tree) {
@@ -490,7 +678,7 @@ public final class PlateActivity extends Activity {
                 folder.clear();
                 folder.addAll(result);
                 items.clear();
-                for (Item row : folder) items.put(row.uri.toString(), row);
+
                 try {
                   JSONArray rec = new JSONArray(prefs.getString("recent", "[]"));
                   for (int i = 0; i < rec.length(); i++) {
@@ -501,13 +689,10 @@ public final class PlateActivity extends Activity {
                   }
                 } catch (JSONException ignored) {
                 }
+                for (Item row : folder) items.put(row.uri.toString(), row);
                 if (chosen != null) items.put(chosen.uri.toString(), chosen);
                 drawItems();
-                Item selected =
-                    chosen != null
-                        ? chosen
-                        : items.isEmpty() ? null : items.values().iterator().next();
-                if (selected != null) open(selected);
+                if (chosen != null) open(chosen);
                 else
                   message(
                       problem.isEmpty()
@@ -534,9 +719,10 @@ public final class PlateActivity extends Activity {
     strip.removeAllViews();
     for (Item row : items.values()) {
       LinearLayout card = new LinearLayout(this);
-      card.setOrientation(1);
+      card.setOrientation(0);
       card.setPadding(dp(3), dp(4), dp(3), 0);
-      card.setGravity(Gravity.CENTER);
+      card.setGravity(Gravity.CENTER_VERTICAL);
+      card.setMinimumHeight(dp(58));
       Bitmap bitmap = BitmapFactory.decodeFile(thumb(row).getPath());
       if (bitmap != null) {
         ImageView image = new ImageView(this);
@@ -546,26 +732,26 @@ public final class PlateActivity extends Activity {
       TextView label = text(row.name, 13);
       label.setSingleLine(true);
       label.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-      card.addView(label, new LinearLayout.LayoutParams(dp(86), -2));
+      card.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
       card.setOnClickListener(
           v -> {
             if (!working && !sending) {
               if (current != null && current.uri.equals(row.uri) && mesh != null)
-                js("selectCurrent()");
+                navigate("Prepare");
               else open(row);
             }
           });
       strip.addView(card);
     }
-    gallery.post(this::nextThumbnail);
+    if (stage.equals("History")) gallery.post(this::nextThumbnail);
   }
 
   void nextThumbnail() {
-    if (thumbnailBusy || working || sending || isDestroyed()) return;
-    int left = gallery.getScrollX(), right = left + gallery.getWidth(), i = 0;
+    if (!stage.equals("History") || thumbnailBusy || working || sending || isDestroyed()) return;
+    int left = gallery.getScrollY(), right = left + gallery.getHeight(), i = 0;
     for (Item row : items.values()) {
       View card = strip.getChildAt(i++);
-      if (card == null || card.getRight() <= left || card.getLeft() >= right) continue;
+      if (card == null || card.getBottom() <= left || card.getTop() >= right) continue;
       if (row == current
           || row.name.toLowerCase(Locale.ROOT).endsWith(".zip")
           || thumb(row).isFile()
@@ -629,6 +815,12 @@ public final class PlateActivity extends Activity {
       return;
     }
     int task = ++revision;
+    stage = "Prepare";
+    selected = false;
+    estimate = "";
+    picking = false;
+    openPreview = false;
+    flat.setText("Lay flat");
     current = row;
     working = true;
     prepared = false;
@@ -757,12 +949,29 @@ public final class PlateActivity extends Activity {
       NativeEngineBridge.nativeDestroyEngine(h);
       input.delete();
     }
+    java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+    digest.update((row.uri + "|" + name + "|").getBytes(StandardCharsets.UTF_8));
+    try (InputStream original = new BufferedInputStream(new FileInputStream(output))) {
+      byte[] chunk = new byte[65536];
+      int count;
+      while ((count = original.read(chunk)) != -1) digest.update(chunk, 0, count);
+    }
+    String key = "project-" + UUID.nameUUIDFromBytes(digest.digest());
+    File durable = new File(getFilesDir(), key + ".stl");
+    if (durable.exists())
+      Files.copy(
+          durable.toPath(), output.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     Mesh geometry = new Mesh(output);
     ui(
         () -> {
           if (task != revision) return;
-          originalId = token;
-          originalMesh = geometry;
+          projectKey = key;
+          walls = option(key, "walls");
+          infill = option(key, "infill");
+          height = option(key, "height");
+          brim = option(key, "brim");
+          supports = prefs.getString(key + "supports", prefs.getString("default-supports", "Off"));
+
           mesh = geometry;
           meshId = token;
           working = false;
@@ -794,7 +1003,12 @@ public final class PlateActivity extends Activity {
       return;
     }
     if (!prepared) {
+      openPreview = true;
       prepare();
+      return;
+    }
+    if (stage.equals("Prepare")) {
+      navigate("Preview");
       return;
     }
     if (saved("host").isEmpty()) {
@@ -841,42 +1055,15 @@ public final class PlateActivity extends Activity {
               } catch (NumberFormatException e) {
                 mm = 0;
               }
-              double factor = mm / originalMesh.size[i];
+              double factor = mm / mesh.size[i];
               if (!(factor > 0)
                   || !Double.isFinite(factor)
-                  || Arrays.stream(originalMesh.size).max().orElse(0) * factor > 220.001) {
+                  || Arrays.stream(mesh.size).max().orElse(0) * factor > 220.001) {
                 size.setError("Choose a size that fits the 220 mm build volume.");
                 return;
               }
               d.dismiss();
-              int task = ++revision;
-              String token = id();
-              File original = new File(work, originalId + ".stl");
-              working = true;
-              refresh();
-              worker.execute(
-                  () -> {
-                    try {
-                      Mesh next = Mesh.resized(original, new File(work, token + ".stl"), factor);
-                      ui(
-                          () -> {
-                            if (task != revision) return;
-                            mesh = next;
-                            meshId = token;
-                            working = false;
-                            prepared = false;
-                            layerReady = false;
-                            gcode = null;
-                            setLayerMode(false);
-                            detail.setText(mesh.label());
-                            message(settings());
-                            js("showModel(" + JSONObject.quote(token) + ",true)");
-                            refresh();
-                          });
-                    } catch (Exception e) {
-                      fail(task, error(e));
-                    }
-                  });
+              transform(factor, 1, 0, 0, 0);
             });
   }
 
@@ -884,47 +1071,157 @@ public final class PlateActivity extends Activity {
     setup(false);
   }
 
+  String option(String key, String field) {
+    return prefs.getString(key + field, prefs.getString("default-" + field, ""));
+  }
+
+  EditText settingField(LinearLayout box, String label, String value, boolean integer) {
+    box.addView(text(label, 15));
+    EditText input = field(box, "Profile default", value);
+    input.setInputType(integer ? 2 : 8194);
+    return input;
+  }
+
+  String numeric(EditText input, double min, double max, boolean integer) {
+    String value = input.getText().toString().trim().replace(',', '.');
+    if (value.isEmpty()) return value;
+    try {
+      double n = Double.parseDouble(value);
+      if (Double.isFinite(n) && n >= min && n <= max && (!integer || n == Math.rint(n)))
+        return value;
+    } catch (NumberFormatException ignored) {
+    }
+    input.setError("Enter a value from " + min + " to " + max);
+    input.requestFocus();
+    return null;
+  }
+
   void setup(boolean prepareAfter) {
     if (working || sending) return;
+    if (configuration != null && configuration.isShowing()) {
+      configuration.dismiss();
+      return;
+    }
+    JSONObject profiles;
+    try (InputStream in = getAssets().open("profiles.json")) {
+      profiles = new JSONObject(new String(read(in), StandardCharsets.UTF_8));
+    } catch (Exception e) {
+      message(error(e));
+      return;
+    }
+    String key = mesh == null ? "default-" : projectKey;
     LinearLayout box = form();
+    box.addView(text("Print configuration", 22));
+    box.addView(text(mesh == null ? "Defaults for new projects" : title.getText().toString(), 14));
     Spinner nozzle =
         spinner(
             box,
-            "Installed nozzle (mm)",
+            "Nozzle diameter (mm)",
             new String[] {"0.25", "0.4", "0.6", "0.8"},
             prefs.getString("nozzle", "0.4"));
     Spinner material =
         spinner(
             box,
-            "Loaded filament",
+            "Filament",
             new String[] {"PLA", "PLA+", "PETG", "ASA"},
             prefs.getString("material", "PLA"));
+    EditText wallBox = settingField(box, "Wall count", option(key, "walls"), true);
+    EditText infillBox = settingField(box, "Infill (%)", option(key, "infill"), false);
+    EditText heightBox = settingField(box, "Layer height (mm)", option(key, "height"), false);
+    EditText brimBox = settingField(box, "Outer brim width (mm)", option(key, "brim"), false);
     Spinner support =
-        spinner(box, "Automatic supports", new String[] {"Off", "Normal", "Tree"}, supports);
-    new AlertDialog.Builder(this)
-        .setTitle("Print setup")
-        .setView(box)
-        .setNegativeButton("Close", null)
-        .setPositiveButton(
-            "Use settings",
-            (d, w) -> {
+        spinner(
+            box,
+            "Automatic supports",
+            new String[] {"Off", "Normal", "Tree"},
+            prefs.getString(key + "supports", prefs.getString("default-supports", "Off")));
+    AdapterView.OnItemSelectedListener hints =
+        new AdapterView.OnItemSelectedListener() {
+          public void onNothingSelected(AdapterView<?> parent) {}
+
+          public void onItemSelected(AdapterView<?> parent, View v, int i, long id) {
+            JSONObject profile =
+                profiles.optJSONObject(nozzle.getSelectedItem() + "/" + material.getSelectedItem());
+            if (profile == null) return;
+            wallBox.setHint("Profile: " + profile.optString("wall_loops"));
+            infillBox.setHint("Profile: " + profile.optString("sparse_infill_density"));
+            heightBox.setHint("Profile: " + profile.optString("layer_height") + " mm");
+            brimBox.setHint("0 · Off");
+          }
+        };
+    nozzle.setOnItemSelectedListener(hints);
+    material.setOnItemSelectedListener(hints);
+    LinearLayout buttons = new LinearLayout(this);
+    box.addView(buttons);
+    ScrollView scroll = new ScrollView(this);
+    scroll.setFillViewport(false);
+    scroll.addView(box);
+    scroll.setBackgroundColor(paper);
+    PopupWindow popup =
+        new PopupWindow(
+            scroll,
+            root.getWidth() - dp(24),
+            Math.max(
+                dp(160),
+                root.getHeight()
+                    - root.getPaddingTop()
+                    - root.getPaddingBottom()
+                    - orb.getHeight()
+                    - nav.getHeight()
+                    - dp(10)),
+            true);
+    configuration = popup;
+    popup.setFocusable(true);
+    popup.setOutsideTouchable(true);
+    popup.setElevation(dp(10));
+    popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(paper));
+    popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    buttons.addView(button("Close", popup::dismiss));
+    buttons.addView(
+        button(
+            "Apply",
+            () -> {
+              JSONObject profile =
+                  profiles.optJSONObject(
+                      nozzle.getSelectedItem() + "/" + material.getSelectedItem());
+              if (profile == null) return;
+              String w = numeric(wallBox, 1, 100, true),
+                  f = numeric(infillBox, 0, 100, false),
+                  h =
+                      numeric(
+                          heightBox,
+                          profile.optDouble("min_layer_height"),
+                          profile.optDouble("max_layer_height"),
+                          false),
+                  b = numeric(brimBox, 0, 50, false);
+              if (w == null || f == null || h == null || b == null) return;
+              walls = w;
+              infill = f;
+              height = h;
+              brim = b;
               supports = support.getSelectedItem().toString();
-              resizeButton.setVisibility(View.GONE);
+              put(key + "walls", w);
+              put(key + "infill", f);
+              put(key + "height", h);
+              put(key + "brim", b);
+              put(key + "supports", supports);
               put("nozzle", nozzle.getSelectedItem().toString());
               put("material", material.getSelectedItem().toString());
               prepared = false;
-              gcode = null;
-
               layerReady = false;
-
+              estimate = "";
+              gcode = null;
+              popup.dismiss();
               setLayerMode(false);
-
-              js("showModel(" + JSONObject.quote(meshId) + ")");
+              if (stage.equals("Preview")) stage = "Prepare";
               message(settings());
               refresh();
-              if (prepareAfter) prepare();
-            })
-        .show();
+              if (prepareAfter) {
+                openPreview = true;
+                prepare();
+              }
+            }));
+    popup.showAsDropDown(orb, 0, dp(3));
   }
 
   String settings() {
@@ -950,6 +1247,7 @@ public final class PlateActivity extends Activity {
 
   void prepare() {
     if (mesh == null || !mesh.fits()) return;
+    if (working || sending) return;
     if (saved("nozzle").isEmpty()) {
       setup(true);
       return;
@@ -979,6 +1277,22 @@ public final class PlateActivity extends Activity {
                   h,
                   NativeEngineBridge.nativeLoadModel(h, new File(work, token + ".stl").getPath()));
               JSONObject options = new JSONObject(config);
+              if (!walls.isEmpty()) options.put("wall_loops", (int) Double.parseDouble(walls));
+              if (!infill.isEmpty())
+                options.put("sparse_infill_density", Double.parseDouble(infill));
+              if (!height.isEmpty()) {
+                double value = Double.parseDouble(height);
+                if (value < options.getDouble("min_layer_height")
+                    || value > options.getDouble("max_layer_height"))
+                  throw new IOException(
+                      "Choose a layer height for the installed nozzle in the configuration orb.");
+                options.put("layer_height", value);
+              }
+              if (!brim.isEmpty()) {
+                double width = Double.parseDouble(brim);
+                options.put("brim_width", width);
+                options.put("brim_type", width > 0 ? "outer_only" : "no_brim");
+              }
               options.put("enable_support", !chosenSupports.equals("Off"));
               if (!chosenSupports.equals("Off"))
                 options.put(
@@ -995,7 +1309,12 @@ public final class PlateActivity extends Activity {
             } finally {
               NativeEngineBridge.nativeDestroyEngine(h);
             }
-            String summary = Layers.extract(result, new File(work, token + ".layers"), timing);
+            String summary =
+                Layers.extract(
+                    result,
+                    new File(work, token + ".layers"),
+                    timing,
+                    !chosenSupports.equals("Off"));
             ui(
                 () -> {
                   if (task != revision) return;
@@ -1206,7 +1525,6 @@ public final class PlateActivity extends Activity {
                       && ("printing".equalsIgnoreCase(state)
                           || "completed".equalsIgnoreCase(state))) {
                     put("pending", "");
-                    prepared = false;
                     message("Printer confirmed: " + state + " · " + name);
                   } else if (explicit && !job.isEmpty() && Printer.idle(data)) {
                     new AlertDialog.Builder(this)

@@ -27,12 +27,17 @@ grid.rotation.x=Math.PI/2;
 grid.position.z=-.01;
 scene.add(grid);
 let model, paths, activeId='', ends=[], serial=0;
+let faceMode=false;
+window.pickFace=on=>{
+ faceMode=on;board.visible=grid.visible=!on;
+ controls.maxPolarAngle=on?Math.PI:Math.PI*.49;controls.update();draw();
+};
 let tap=null, selected=false;
 const hitTest=new THREE.Raycaster();
 function selectModel(on){
  selected=on;
  if(model)model.material.color.setHex(on?0x168f88:0xf29349);
- if(paths)paths.material.color.setHex(on?0x168f88:0xd66325);
+
  if(activeId)CD.selection(activeId,on);
  draw();
 }
@@ -50,7 +55,15 @@ renderer.domElement.addEventListener('pointerup',event=>{
  const rect=renderer.domElement.getBoundingClientRect();
  const pointer=new THREE.Vector2((event.clientX-rect.left)/rect.width*2-1,1-(event.clientY-rect.top)/rect.height*2);
  hitTest.setFromCamera(pointer,camera);
- selectModel(hitTest.intersectObject(model,false).length>0);
+ const hit=hitTest.intersectObject(model,false)[0];
+ if(faceMode&&hit){
+   const n=hit.face.normal, limit=n.dot(hit.point)+0.05, pos=model.geometry.attributes.position;
+   for(let i=0;i<pos.count;i++)if(pos.getX(i)*n.x+pos.getY(i)*n.y+pos.getZ(i)*n.z>limit){
+     CD.viewerError("Choose an outside face that can rest on the plate.");return;
+   }
+   window.pickFace(false);CD.flatFace(activeId,n.x,n.y,n.z);return;
+ }
+ if(!faceMode)selectModel(Boolean(hit));
 });
 window.selectCurrent=()=>{if(model)selectModel(true);};
 function draw(){renderer.render(scene,camera);}
@@ -61,10 +74,10 @@ function frame(z=0) {
  camera.position.set(distance*.50,-distance*.64,distance*.59+z*.39);
  controls.update();draw();
 }
-new ResizeObserver(()=>{let w=innerWidth,h=innerHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();if(model)draw();else frame();}).observe(document.body);
+new ResizeObserver(()=>{let w=innerWidth,h=innerHeight;if(w<1||h<1)return;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();if(model)draw();else frame();}).observe(document.body);
 function dispose(object){if(object){scene.remove(object);object.geometry.dispose();object.material.dispose();}}
 window.showModel=async(id,select=false)=>{
- const request=++serial;activeId=id;selected=false;dispose(model);dispose(paths);model=paths=null;ends=[];draw();
+ window.pickFace(false);const request=++serial;activeId=id;selected=false;dispose(model);dispose(paths);model=paths=null;ends=[];draw();
  if(!id)return;
  try{
  const response=await fetch('/mesh/'+id);
@@ -90,8 +103,9 @@ window.showLayers=async(id)=>{
  ends=Array.from(new Int32Array(raw,4,n));
  const positions=new Float32Array(raw,4+4*n);
  dispose(paths);
- const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
- paths=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({color:selected?0x168f88:0xd66325}));scene.add(paths);
+ const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(positions,4),3,0));
+ geometry.setAttribute('color',new THREE.InterleavedBufferAttribute(new THREE.InterleavedBuffer(new Uint8Array(raw,4+4*n),16),3,12,true));
+ paths=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({vertexColors:true}));scene.add(paths);
  paths.visible=false;
  window.layer(n-1);CD.layerCount(id,n);
  }catch{CD.viewerError('The layer preview could not be displayed.');}

@@ -12,10 +12,12 @@ final class Layers {
     out.writeInt(Integer.reverseBytes(value));
   }
 
-  static String extract(File input, File preview, String timing) throws IOException {
+  static String extract(File input, File preview, String timing, boolean requested)
+      throws IOException {
     File body = new File(preview.getParentFile(), "segments.tmp");
     List<Integer> ends = new ArrayList<>();
     int vertices = 0;
+    boolean support = false, hasSupport = false;
     boolean layer = false, relativeE = false, relativeXYZ = false;
     double x = 0, y = 0, z = 0, e = 0;
     String estimate = "";
@@ -40,6 +42,8 @@ final class Layers {
           layer = true;
           continue;
         }
+        if (lower.startsWith(";type:") || lower.startsWith("; feature:"))
+          support = lower.substring(lower.indexOf(':') + 1).trim().startsWith("support");
         int cut = line.indexOf(';');
         if (cut >= 0) line = line.substring(0, cut);
         line = line.trim();
@@ -73,8 +77,16 @@ final class Layers {
         if (layer && !reset && ne > e && (nx != x || ny != y)) {
           if (vertices >= 6000000)
             throw new IOException("This print exceeds the phone preview limit.");
-          for (double value : new double[] {x, y, z, nx, ny, nz})
-            little(out, Float.floatToIntBits((float) value));
+          int rgb = support ? 0xffa99c13 : 0xff2563d6;
+          little(out, Float.floatToIntBits((float) x));
+          little(out, Float.floatToIntBits((float) y));
+          little(out, Float.floatToIntBits((float) z));
+          little(out, rgb);
+          little(out, Float.floatToIntBits((float) nx));
+          little(out, Float.floatToIntBits((float) ny));
+          little(out, Float.floatToIntBits((float) nz));
+          little(out, rgb);
+          hasSupport |= support;
           vertices += 2;
         }
         x = nx;
@@ -98,8 +110,16 @@ final class Layers {
       if (duration.find() && !duration.group(1).trim().isEmpty())
         estimate = duration.group(1).trim();
     }
-    return estimate.isEmpty()
-        ? ends.size() + " layers"
-        : estimate + " estimated · " + ends.size() + " layers";
+    String time =
+        estimate.isEmpty() ? "Time estimate unavailable" : "Estimated print time: " + estimate;
+    return time
+        + " · "
+        + ends.size()
+        + " layers\n"
+        + (hasSupport
+            ? "Supports generated · teal in preview"
+            : requested
+                ? "Automatic supports enabled · none generated for this orientation"
+                : "Supports off");
   }
 }

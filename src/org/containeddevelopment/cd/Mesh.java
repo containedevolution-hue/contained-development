@@ -39,17 +39,27 @@ final class Mesh {
     }
   }
 
-  static Mesh resized(File original, File target, double factor) throws IOException {
-    java.nio.file.Files.copy(original.toPath(), target.toPath());
+  static Mesh transformed(
+      File source, File target, double scale, double x, double y, double z, double angle)
+      throws IOException {
+    java.nio.file.Files.copy(source.toPath(), target.toPath());
+    double c = Math.cos(angle), s = Math.sin(angle), t = 1 - c;
     try (RandomAccessFile file = new RandomAccessFile(target, "rw")) {
-      ByteBuffer buffer =
+      ByteBuffer buf =
           file.getChannel()
               .map(FileChannel.MapMode.READ_WRITE, 0, file.length())
               .order(ByteOrder.LITTLE_ENDIAN);
-      for (int offset = 84; offset < buffer.capacity(); offset += 50)
-        for (int i = 0; i < 9; i++) {
-          int at = offset + 12 + i * 4;
-          buffer.putFloat(at, (float) (buffer.getFloat(at) * factor));
+      for (int offset = 84; offset < buf.capacity(); offset += 50)
+        for (int j = 0; j < 4; j++) {
+          int at = offset + 12 * j;
+          double f = j == 0 ? 1 : scale;
+          double a = buf.getFloat(at) * f,
+              b = buf.getFloat(at + 4) * f,
+              d = buf.getFloat(at + 8) * f;
+          double dot = x * a + y * b + z * d;
+          buf.putFloat(at, (float) (a * c + (y * d - z * b) * s + x * dot * t));
+          buf.putFloat(at + 4, (float) (b * c + (z * a - x * d) * s + y * dot * t));
+          buf.putFloat(at + 8, (float) (d * c + (x * b - y * a) * s + z * dot * t));
         }
     }
     return new Mesh(target);
