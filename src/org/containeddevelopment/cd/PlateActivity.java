@@ -160,11 +160,11 @@ public final class PlateActivity extends Activity {
         v ->
             new AlertDialog.Builder(this)
                 .setTitle("Contained Development")
-                .setMessage("CD 0.1.1 · Open-source Android printing")
+                .setMessage("CD 0.1.2 · Open-source Android printing")
                 .setPositiveButton("Close", null)
                 .show());
     header.addView(brand);
-    printerButton = button("Adventurer 5M Pro · " + networkState, () -> pairDialog(null, null));
+    printerButton = button("Adventurer 5M Pro · " + networkState, () -> findPrinter());
     header.addView(printerButton, new LinearLayout.LayoutParams(0, -2, 1));
     view = new WebView(this);
     view.getSettings().setJavaScriptEnabled(true);
@@ -785,7 +785,7 @@ public final class PlateActivity extends Activity {
       return;
     }
     if (saved("host").isEmpty()) {
-      pairDialog(null, null);
+      findPrinter();
       return;
     }
     send();
@@ -925,6 +925,33 @@ public final class PlateActivity extends Activity {
     return input;
   }
 
+  void findPrinter(){
+    if(sending)return;
+    LinearLayout box=form();
+    TextView status=text("Searching your Wi-Fi for a 5M Pro…",16);
+    box.addView(status);
+    AlertDialog search=new AlertDialog.Builder(this).setTitle("Printers on Wi-Fi").setView(box)
+        .setNeutralButton("Enter manually",(d,w)->pairDialog(null,null))
+        .setNegativeButton("Close",null).setPositiveButton("Search again",null).create();
+    search.show();
+    Button retry=search.getButton(-1);retry.setVisibility(View.GONE);
+    retry.setOnClickListener(v->{search.dismiss();findPrinter();});
+    network.execute(()->{
+      try{
+        Map<String,String> printers=Printer.discover(this);
+        ui(()->{
+          if(!search.isShowing())return;
+          retry.setVisibility(View.VISIBLE);
+          if(printers.isEmpty()){status.setText("No 5M Pro found. Once the printer has restarted, check that both devices are on the same Wi-Fi and search again.");return;}
+          status.setText("Choose your printer.");
+          for(Map.Entry<String,String> entry:printers.entrySet()){
+            box.addView(button("Adventurer 5M Pro · "+entry.getKey(),()->{search.dismiss();pairDialog(entry.getKey(),entry.getValue());}));
+          }
+        });
+      }catch(Exception e){ui(()->{if(search.isShowing()){status.setText(error(e));retry.setVisibility(View.VISIBLE);}});}
+    });
+  }
+
   void pairDialog(String foundHost, String foundSerial) {
     if (sending) return;
     LinearLayout box = form();
@@ -934,53 +961,19 @@ public final class PlateActivity extends Activity {
         serial =
             field(
                 box, "Printer serial number", foundSerial == null ? saved("serial") : foundSerial);
-    EditText code = field(box, "Access code", saved("code"));
+    boolean discovered=foundHost!=null;
+    if(discovered){host.setVisibility(View.GONE);serial.setVisibility(View.GONE);}
+    EditText code = field(box, "Access code", (discovered&&!foundSerial.equals(saved("serial")))?"":saved("code"));
     code.setInputType(129);
     AlertDialog dialog =
         new AlertDialog.Builder(this)
             .setTitle("Adventurer 5M Pro")
             .setView(box)
-            .setNeutralButton("Find printer", null)
+            .setNeutralButton("Search Wi-Fi", (d,w)->findPrinter())
             .setNegativeButton("Close", null)
             .setPositiveButton("Connect", null)
             .create();
     dialog.show();
-    dialog
-        .getButton(-3)
-        .setOnClickListener(
-            v -> {
-              dialog.getButton(-3).setEnabled(false);
-              network.execute(
-                  () -> {
-                    try {
-                      Map<String, String> choices = Printer.discover();
-                      ui(
-                          () -> {
-                            dialog.getButton(-3).setEnabled(true);
-                            if (choices.isEmpty()) {
-                              host.setError("Enter the printer address manually.");
-                              return;
-                            }
-                            String[] hosts = choices.keySet().toArray(new String[0]);
-                            new AlertDialog.Builder(this)
-                                .setTitle("Printers on Wi-Fi")
-                                .setItems(
-                                    hosts,
-                                    (d, index) -> {
-                                      host.setText(hosts[index]);
-                                      serial.setText(choices.get(hosts[index]));
-                                    })
-                                .show();
-                          });
-                    } catch (Exception e) {
-                      ui(
-                          () -> {
-                            dialog.getButton(-3).setEnabled(true);
-                            host.setError(error(e));
-                          });
-                    }
-                  });
-            });
     dialog
         .getButton(-1)
         .setOnClickListener(
@@ -989,14 +982,14 @@ public final class PlateActivity extends Activity {
                   b = serial.getText().toString(),
                   c = code.getText().toString();
               if (!saved("pending").isEmpty() && !b.equals(saved("serial"))) {
-                serial.setError("Resolve the pending job on the paired printer first.");
+                code.setError("Resolve the pending job on the paired printer first.");
                 return;
               }
               dialog.getButton(-1).setEnabled(false);
               network.execute(
                   () -> {
                     try {
-                      Printer p = new Printer(a, b, c);
+                      Printer p = new Printer(this, a, b, c);
                       p.request("/checkCode", new JSONObject());
                       p.status();
                       ui(
@@ -1022,7 +1015,7 @@ public final class PlateActivity extends Activity {
   }
 
   Printer printer() throws IOException {
-    return new Printer(saved("host"), saved("serial"), saved("code"));
+    return new Printer(this, saved("host"), saved("serial"), saved("code"));
   }
 
   void send() {

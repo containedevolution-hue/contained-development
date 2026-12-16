@@ -51,7 +51,7 @@ def main():
             if entry.startswith('lib/arm64-v8a/liborca') and entry.endswith('.so'):
                 out.writestr(entry,original.read(entry),zipfile.ZIP_DEFLATED)
     run(tool('zipalign'),'-f','4',assembled,work/'aligned.apk')
-    release = work/'CD-0.1.1.apk'
+    release = work/'CD-0.1.2.apk'
     run(tool('apksigner'),'sign','--ks',os.environ['CD_KEYSTORE'],'--ks-pass','env:CD_STORE_PASSWORD','--out',release,work/'aligned.apk')
     run(tool('apksigner'),'verify','--verbose','--print-certs',release)
 if __name__ == '__main__':

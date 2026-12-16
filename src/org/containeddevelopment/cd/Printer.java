@@ -1,5 +1,7 @@
 package org.containeddevelopment.cd;
 
+import android.content.Context;
+import android.net.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -9,7 +11,9 @@ import org.json.*;
 final class Printer {
   final String host, serial, code;
 
-  Printer(String host, String serial, String code) throws IOException {
+  private final Network wifi;
+  Printer(Context context, String host, String serial, String code) throws IOException {
+    wifi = wifiNetwork(context);
     this.host = host.trim();
     this.serial = serial.trim();
     this.code = code.trim();
@@ -21,32 +25,59 @@ final class Printer {
       throw new IOException("Enter the serial number and printer access code.");
   }
 
-  static Map<String, String> discover() throws IOException {
-    Map<String, String> found = new LinkedHashMap<>();
-    try (DatagramSocket socket = new DatagramSocket()) {
-      socket.setBroadcast(true);
-      byte[] probe = {0};
-      for (String dest : new String[] {"255.255.255.255", "225.0.0.9"}) {
-        socket.send(
-            new DatagramPacket(
-                probe, 1, InetAddress.getByName(dest), dest.startsWith("225") ? 19000 : 48899));
+  private static Network wifiNetwork(Context context) throws IOException {
+    ConnectivityManager manager=context.getSystemService(ConnectivityManager.class);
+    for(Network network:manager.getAllNetworks()){
+      NetworkCapabilities caps=manager.getNetworkCapabilities(network);
+      if(caps!=null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+          && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))return network;
+    }
+    throw new IOException("Connect your phone to the printer’s Wi-Fi network.");
+  }
+
+  static Map<String,String> discover(Context context) throws IOException {
+    Network wifi=wifiNetwork(context);
+    ConnectivityManager manager=context.getSystemService(ConnectivityManager.class);
+    LinkProperties link=manager.getLinkProperties(wifi);
+    if(link==null)throw new IOException("Wi-Fi disconnected. Search again.");
+    Set<InetAddress> destinations=new LinkedHashSet<>();
+    InetAddress local=null;
+    for(LinkAddress address:link.getLinkAddresses()){
+      if(!(address.getAddress() instanceof Inet4Address))continue;
+      local=address.getAddress();
+      int prefix=address.getPrefixLength();
+      if(prefix<31){
+        byte[] bytes=local.getAddress();
+        for(int bit=prefix;bit<32;bit++)bytes[bit/8]|=(byte)(1<<(7-bit%8));
+        destinations.add(InetAddress.getByAddress(bytes));
       }
-      long end = android.os.SystemClock.elapsedRealtime() + 2400;
-      while (android.os.SystemClock.elapsedRealtime() < end) {
-        socket.setSoTimeout((int) Math.max(1, end - android.os.SystemClock.elapsedRealtime()));
-        byte[] bytes = new byte[512];
-        DatagramPacket response = new DatagramPacket(bytes, bytes.length);
-        try {
-          socket.receive(response);
-        } catch (SocketTimeoutException expected) {
-          break;
+      break;
+    }
+    if(local==null)throw new IOException("Wi-Fi has no IPv4 address yet. Search again.");
+    destinations.add(InetAddress.getByName("255.255.255.255"));
+    destinations.add(InetAddress.getByName("225.0.0.9"));
+    Map<String,String> found=new LinkedHashMap<>();
+    try(DatagramSocket socket=new DatagramSocket(null)){
+      wifi.bindSocket(socket);
+      socket.bind(new InetSocketAddress(local,0));
+      socket.setBroadcast(true);
+      for(int attempt=0;attempt<3&&found.isEmpty();attempt++){
+        boolean sent=false;
+        for(InetAddress target:destinations)for(int port:new int[]{19000,48899,8899}){
+          try{socket.send(new DatagramPacket(new byte[0],0,target,port));sent=true;}
+          catch(IOException ignored){}
         }
-        if (response.getLength() < 276 || bytes[136] != 0 || bytes[137] != 36) continue;
-        int i = 146;
-        while (i < 274 && bytes[i] != 0) i++;
-        found.put(
-            response.getAddress().getHostAddress(),
-            new String(bytes, 146, i - 146, StandardCharsets.US_ASCII).trim());
+        if(!sent)throw new IOException("Wi-Fi is unavailable. Search again.");
+        long end=android.os.SystemClock.elapsedRealtime()+1600;
+        while(android.os.SystemClock.elapsedRealtime()<end){
+          socket.setSoTimeout((int)Math.max(1,end-android.os.SystemClock.elapsedRealtime()));
+          byte[] bytes=new byte[512];DatagramPacket reply=new DatagramPacket(bytes,bytes.length);
+          try{socket.receive(reply);}catch(SocketTimeoutException done){break;}
+          if(reply.getLength()<276||bytes[136]!=0||bytes[137]!=36)continue;
+          int i=146;while(i<274&&bytes[i]!=0)i++;
+          String serial=new String(bytes,146,i-146,StandardCharsets.US_ASCII).trim();
+          if(serial.matches("[A-Za-z0-9_-]{1,80}"))found.put(reply.getAddress().getHostAddress(),serial);
+        }
       }
     }
     return found;
@@ -55,7 +86,7 @@ final class Printer {
   private HttpURLConnection connection(String path) throws IOException {
     HttpURLConnection conn =
         (HttpURLConnection)
-            new URL("http", host, 8898, path).openConnection(java.net.Proxy.NO_PROXY);
+            wifi.openConnection(new URL("http", host, 8898, path), java.net.Proxy.NO_PROXY);
     conn.setInstanceFollowRedirects(false);
     conn.setConnectTimeout(3500);
     conn.setReadTimeout(10000);
